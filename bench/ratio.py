@@ -17,7 +17,8 @@ Writes bench/results/ratio.json:
    "servo_vs_firefox": {...}, "units": {product: {D: n, ..., "total": n}},
    "P": ..., "P_boa": ..., "keys": {...}}
 
-R is the quotient of sums; it is null when a report is missing or the
+R is the quotient of sums; it is null when a report is missing (an empty
+<SLUG>.json, left by a run that was killed, counts as missing) or the
 denominator is 0 (for "total", when any report of either product is
 missing). P and P_boa are passing scenarios / scenarios run in
 bench/results/test262/<engine>/<KEY>.json (vjs: sha256[:16] of
@@ -95,7 +96,7 @@ def report_path(results, product, key, directory):
 
 def load_report(path):
     path = Path(path)
-    return load_json(path) if path.is_file() else None
+    return load_json(path) if path.is_file() and path.stat().st_size > 0 else None
 
 
 def count_units(report, excluded=frozenset()):

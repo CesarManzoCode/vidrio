@@ -92,6 +92,15 @@ class Compute(unittest.TestCase):
         self.assertIsNone(out["units"]["servo"]["css/css-color"])
         self.assertIsNone(out["vs_chromium"]["dom"])
 
+    def test_empty_report_gives_null(self):
+        self.write("firefox", "dom", self.passing(4))
+        path = ratio.report_path(self.results, "vidrio", KEYS["vidrio"], "dom")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        out = ratio.compute(DIRS, set(), KEYS, {}, self.results)
+        self.assertIsNone(out["units"]["vidrio"]["dom"])
+        self.assertIsNone(out["vs_firefox"]["dom"])
+
     def test_zero_denominator_gives_null(self):
         for d in DIRS:
             self.write("vidrio", d, self.passing(1))

@@ -14,7 +14,9 @@ is the pinned version for references or sha256[:16] of target/release/vidrio,
 then "-" and the first 12 hex of the WPT commit, then "-rN" if --run N > 1.
 A directory whose <SLUG>.json exists is skipped unless --force; a run that
 exits non-zero or leaves no report or no memory.peak removes its <SLUG>.json
-so that the next invocation retries it.
+so that the next invocation retries it. A run killed before it can clean up
+leaves an empty <SLUG>.json and no <SLUG>.mem; that report does not count as
+existing, so it is retried too.
 
 Isolation: every run is
 
@@ -332,10 +334,16 @@ def net_probe():
     return 0 if result == {"loopback": "ok", "external": "blocked"} else 1
 
 
+def finished(files):
+    """True if a previous run left a non-empty report and its memory.peak."""
+    report = files["json"]
+    return report.is_file() and report.stat().st_size > 0 and files["mem"].is_file()
+
+
 def run_one(product, test_path, out_dir, pins, force):
     """Runs one `./wpt run`. Returns "skipped", "ok" or "failed"."""
     files = outputs(out_dir, test_path, product)
-    if files["json"].exists() and not force:
+    if finished(files) and not force:
         log(f"{product} {test_path}: cached in {files['json']}")
         return "skipped"
     for path in files.values():

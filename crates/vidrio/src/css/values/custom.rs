@@ -752,7 +752,10 @@ mod tests {
         // hold 2³¹ copies of --v0.
         let mut specified = vec![("--v0".to_string(), tokenize("\"long\""))];
         for i in 0..31 {
-            specified.push((format!("--v{}", i + 1), tokenize(&format!("var(--v{i}) var(--v{i})"))));
+            specified.push((
+                format!("--v{}", i + 1),
+                tokenize(&format!("var(--v{i}) var(--v{i})")),
+            ));
         }
         let out = compute_custom_properties(
             &specified,

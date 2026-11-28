@@ -160,9 +160,30 @@ class CacheTest(TempRoot):
         out = self.root / "out"
         out.mkdir()
         (out / "dom.json").write_text("{}")
+        (out / "dom.mem").write_text("1\n")
         with mock.patch.object(wptrun.subprocess, "run") as run:
             self.assertEqual(wptrun.run_one("firefox", "dom", out, pins(), force=False), "skipped")
             run.assert_not_called()
+
+    def test_killed_run_is_retried(self):
+        out = self.root / "out"
+        out.mkdir()
+        (out / "dom.json").write_text("")
+        (out / "dom.log").write_text("{}\n")
+        with mock.patch.object(wptrun.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            self.assertEqual(wptrun.run_one("firefox", "dom", out, pins(), force=False), "failed")
+            run.assert_called_once()
+        self.assertFalse((out / "dom.json").exists())
+
+    def test_report_without_memory_peak_is_retried(self):
+        out = self.root / "out"
+        out.mkdir()
+        (out / "dom.json").write_text("{}")
+        with mock.patch.object(wptrun.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            self.assertEqual(wptrun.run_one("firefox", "dom", out, pins(), force=False), "failed")
+            run.assert_called_once()
 
     def test_force_runs_again(self):
         out = self.root / "out"

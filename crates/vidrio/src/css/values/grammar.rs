@@ -623,7 +623,9 @@ impl Matcher {
                 _ => Vec::new(),
             },
             G::Comma => match input.get(pos) {
-                Some(ComponentValue::Token(Token::Comma)) => vec![(pos + 1, Vals::one(Value::Comma))],
+                Some(ComponentValue::Token(Token::Comma)) => {
+                    vec![(pos + 1, Vals::one(Value::Comma))]
+                }
                 _ => Vec::new(),
             },
             G::Slash => match input.get(pos) {
@@ -1001,8 +1003,14 @@ mod tests {
             .expect("grid-template-columns has a grammar")
             .expect("the track list matches");
         assert_eq!(values.len(), n);
-        assert_eq!(serialize_list(&values[..2]), "repeat(2, 0px) repeat(2, 1px)");
-        assert_eq!(m("<length>+", &"1px ".repeat(n)).map(|s| s.len()), Some(4 * n - 1));
+        assert_eq!(
+            serialize_list(&values[..2]),
+            "repeat(2, 0px) repeat(2, 1px)"
+        );
+        assert_eq!(
+            m("<length>+", &"1px ".repeat(n)).map(|s| s.len()),
+            Some(4 * n - 1)
+        );
     }
 
     #[test]
