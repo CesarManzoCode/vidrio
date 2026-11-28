@@ -427,3 +427,37 @@ fn indexed_collections_are_iterable() {
     );
     assert_eq!(r, "true,true,false,x,id|class,false");
 }
+
+#[test]
+fn window_named_properties_expose_elements_by_id() {
+    let (mut agent, realm) = window(
+        "<!doctype html><body><div id=solo></div><img name=pair><p id=pair></p><span name=nope></span><div id=alert></div></body>",
+    );
+    let r = run(
+        &mut agent,
+        realm,
+        r#"(function () {
+  var named = Object.getPrototypeOf(Window.prototype);
+  if (Object.prototype.toString.call(named) !== "[object WindowProperties]") return "toStringTag";
+  if (Object.getPrototypeOf(named) !== EventTarget.prototype) return "chain";
+  if (typeof solo === "undefined" || solo !== document.getElementById("solo")) return "id as global";
+  if (window.solo !== solo) return "window.solo";
+  if (!(pair instanceof HTMLCollection) || pair.length !== 2) return "two named objects";
+  if (typeof nope !== "undefined") return "span name is not a named object";
+  if (typeof alert !== "function") return "own property shadows the element";
+  var d = Object.getOwnPropertyDescriptor(named, "solo");
+  if (!d || d.enumerable || !d.writable || !d.configurable) return "descriptor";
+  if (Object.keys(window).indexOf("solo") !== -1) return "enumerable";
+  document.getElementById("solo").remove();
+  if (typeof solo !== "undefined") return "live lookup";
+  var el = document.createElement("i");
+  el.id = "late";
+  document.body.appendChild(el);
+  if (window.late !== el) return "inserted element";
+  window.late = 5;
+  if (window.late !== 5 || !Object.prototype.hasOwnProperty.call(window, "late")) return "assignment creates an own property";
+  return "ok";
+})()"#,
+    );
+    assert_eq!(r, "ok");
+}

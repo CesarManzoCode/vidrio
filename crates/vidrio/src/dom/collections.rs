@@ -47,6 +47,21 @@ pub enum CollectionFilter {
     /// HTML elements with the given `name` attribute
     /// (`getElementsByName`, a `NodeList` in HTML).
     Name(String),
+    /// The elements among the named objects of a `Window` named `name`
+    /// (HTML §7.2.2.3): `embed`, `form`, `img` and `object` elements with
+    /// that `name`, and HTML elements with that ID.
+    WindowNamed(String),
+}
+
+/// True if `e` is a named object of a `Window` for `name` (HTML §7.2.2.3).
+fn is_window_named(e: &super::ElementData, name: &str) -> bool {
+    if name.is_empty() || e.name.ns != Some(Namespace::Html) {
+        return false;
+    }
+    if e.attr("id") == Some(name) {
+        return true;
+    }
+    matches!(&*e.name.local, "embed" | "form" | "img" | "object") && e.attr("name") == Some(name)
 }
 
 /// A live `HTMLCollection`.
@@ -101,6 +116,7 @@ impl HtmlCollection {
             CollectionFilter::Name(name) => {
                 e.name.ns == Some(Namespace::Html) && e.attr("name") == Some(name.as_str())
             }
+            CollectionFilter::WindowNamed(name) => is_window_named(e, name),
         }
     }
 
@@ -260,6 +276,21 @@ impl Document {
             root: NodeId::DOCUMENT,
             filter: CollectionFilter::Name(name.to_string()),
         })
+    }
+
+    /// The elements of the document that are named objects of its
+    /// `Window` for `name`, in tree order (HTML §7.2.2.3).
+    pub fn window_named_elements(&self, name: &str) -> Vec<NodeId> {
+        self.window_named_collection(name).elements(self)
+    }
+
+    /// The live collection of [`Document::window_named_elements`], the
+    /// value of the named property when more than one element matches.
+    pub fn window_named_collection(&self, name: &str) -> HtmlCollection {
+        HtmlCollection {
+            root: NodeId::DOCUMENT,
+            filter: CollectionFilter::WindowNamed(name.to_string()),
+        }
     }
 }
 
@@ -692,6 +723,34 @@ mod tests {
         assert_eq!(kids.item(&doc, 0), Some(d));
         doc.remove(d);
         assert_eq!(divs.length(&doc), 0);
+    }
+
+    #[test]
+    fn window_named_elements_are_ids_and_some_names() {
+        let mut doc = Document::new_html();
+        let html = doc.create_html_element("html");
+        doc.append_child(NodeId::DOCUMENT, html);
+        let div = doc.create_html_element("div");
+        doc.set_attribute(div, "id", "target");
+        doc.append_child(html, div);
+        let img = doc.create_html_element("img");
+        doc.set_attribute(img, "name", "target");
+        doc.append_child(html, img);
+        let span = doc.create_html_element("span");
+        doc.set_attribute(span, "name", "target");
+        doc.append_child(html, span);
+        let svg = doc.create_element(super::super::QualName::new(
+            Some(Namespace::Svg),
+            None,
+            "g".into(),
+        ));
+        doc.set_attribute(svg, "id", "target");
+        doc.append_child(html, svg);
+        assert_eq!(doc.window_named_elements("target"), vec![div, img]);
+        assert_eq!(doc.window_named_elements(""), Vec::<NodeId>::new());
+        let live = doc.window_named_collection("target");
+        doc.remove(div);
+        assert_eq!(live.elements(&doc), vec![img]);
     }
 
     #[test]

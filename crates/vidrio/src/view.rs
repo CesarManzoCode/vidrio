@@ -962,57 +962,124 @@ pub fn resolved_layout_value(doc: &DocRef, node: NodeId, property: &str) -> Opti
             };
             Some(px(v))
         }
-        "top" | "right" | "bottom" | "left" => {
-            let position = f.style.text("position");
-            match position.as_str() {
-                "absolute" | "fixed" => {
-                    let cb = containing_block(doc, &tree, node, position == "fixed");
-                    let m = f.margin_rect();
-                    Some(px(match property {
-                        "top" => m.y - cb.y,
-                        "left" => m.x - cb.x,
-                        "right" => cb.right() - m.right(),
-                        _ => cb.bottom() - m.bottom(),
-                    }))
-                }
-                "relative" | "sticky" => {
-                    let opposite = match property {
-                        "top" => "bottom",
-                        "bottom" => "top",
-                        "left" => "right",
-                        _ => "left",
-                    };
-                    let own = style::resolved_value(&f.style, property);
-                    if own != "auto" {
-                        return None;
-                    }
-                    let other = style::resolved_value(&f.style, opposite);
-                    if other == "auto" {
-                        return Some("0px".to_string());
-                    }
-                    let v = other.strip_suffix("px")?.parse::<f64>().ok()?;
-                    Some(px(-v))
-                }
-                _ => None,
+        "top" | "right" | "bottom" | "left" => resolved_inset(doc, &tree, node, f, property),
+        _ => None,
+    }
+}
+
+/// The resolved value of an inset property of `node` (CSSOM §9, "resolved
+/// value special case property like `top`"). A non-`auto` inset resolves
+/// to its computed value with percentages absolutized: against the
+/// padding box of the containing block of an absolutely or fixed
+/// positioned box (where it is also the used value unless the axis is
+/// over-constrained, and then the computed value is the resolved one),
+/// against the content box of the containing block of a relatively
+/// positioned one, and against the scrollport of the nearest scroll
+/// container (or the containing block) of a sticky one. An `auto` inset
+/// resolves to the used value, except for sticky positioning, where it
+/// stays `auto`.
+fn resolved_inset(
+    doc: &DocRef,
+    tree: &FragmentTree,
+    node: NodeId,
+    f: &Fragment,
+    property: &str,
+) -> Option<String> {
+    use crate::layout::values::lp;
+    let vertical = matches!(property, "top" | "bottom");
+    let basis = |r: Rect| if vertical { r.height } else { r.width };
+    let opposite = match property {
+        "top" => "bottom",
+        "bottom" => "top",
+        "left" => "right",
+        _ => "left",
+    };
+    let own = lp(&f.style, property);
+    match f.style.text("position").as_str() {
+        "absolute" | "fixed" => {
+            let cb = containing_block(doc, tree, node, f.style.text("position") == "fixed");
+            if let Some(v) = own {
+                return Some(px(v.resolve(basis(cb))));
             }
+            let m = f.margin_rect();
+            Some(px(match property {
+                "top" => m.y - cb.y,
+                "left" => m.x - cb.x,
+                "right" => cb.right() - m.right(),
+                _ => cb.bottom() - m.bottom(),
+            }))
+        }
+        "relative" => {
+            let cb = basis(in_flow_containing_block(doc, tree, node));
+            if let Some(v) = own {
+                return Some(px(v.resolve(cb)));
+            }
+            Some(match lp(&f.style, opposite) {
+                Some(v) => px(-v.resolve(cb)),
+                None => "0px".to_string(),
+            })
+        }
+        "sticky" => {
+            let v = own?;
+            Some(px(v.resolve(basis(sticky_basis(doc, tree, node)))))
         }
         _ => None,
     }
 }
 
+/// The content box of the containing block of an in-flow `node`: the
+/// nearest ancestor box that is not an inline box, or the viewport.
+fn in_flow_containing_block(doc: &DocRef, tree: &FragmentTree, node: NodeId) -> Rect {
+    let d = doc.borrow();
+    let mut a = d.parent(node);
+    while let Some(n) = a {
+        if let Some(f) = tree.first_fragment(n).filter(|f| !is_inline_box(f)) {
+            return f.content_rect();
+        }
+        a = d.parent(n);
+    }
+    tree.root.rect
+}
+
+/// The box percentages of the insets of a sticky `node` refer to: the
+/// content box of its nearest ancestor scroll container below the root,
+/// or else its containing block.
+fn sticky_basis(doc: &DocRef, tree: &FragmentTree, node: NodeId) -> Rect {
+    {
+        let d = doc.borrow();
+        let root = d.document_element();
+        let mut a = d.parent(node).filter(|&n| Some(n) != root);
+        while let Some(n) = a {
+            if let Some(f) = tree.first_fragment(n).filter(|f| f.scroll.is_some()) {
+                return f.content_rect();
+            }
+            a = d.parent(n).filter(|&n| Some(n) != root);
+        }
+    }
+    in_flow_containing_block(doc, tree, node)
+}
+
 /// The padding box of the containing block of an absolutely (or fixed)
-/// positioned `node`: the nearest positioned ancestor's, or the
+/// positioned `node`: the nearest ancestor that is positioned (for an
+/// absolutely positioned box) or that contains fixed positioned
+/// descendants (a transform, a filter, containment, …), or the
 /// viewport.
 fn containing_block(doc: &DocRef, tree: &FragmentTree, node: NodeId, fixed: bool) -> Rect {
-    if !fixed {
-        let d = doc.borrow();
-        let mut a = d.parent(node);
-        while let Some(n) = a {
-            if let Some(f) = tree.first_fragment(n).filter(|f| is_positioned(f)) {
-                return f.padding_rect();
+    use crate::layout::values::{contains_absolute, contains_fixed};
+    let d = doc.borrow();
+    let mut a = d.parent(node);
+    while let Some(n) = a {
+        let cb = tree.first_fragment(n).filter(|f| {
+            if fixed {
+                contains_fixed(&f.style)
+            } else {
+                contains_absolute(&f.style)
             }
-            a = d.parent(n);
+        });
+        if let Some(f) = cb {
+            return f.padding_rect();
         }
+        a = d.parent(n);
     }
     tree.root.rect
 }
@@ -1111,5 +1178,31 @@ mod tests {
         // Clamped to the scrollable range.
         scroll_to(&doc, s, 0.0, 1000.0);
         assert_eq!(scroll_position(&doc, s), (0.0, 200.0));
+    }
+
+    #[test]
+    fn insets_resolve_against_their_containing_blocks() {
+        let doc = doc_of(
+            "<!DOCTYPE html><style>body{margin:0}</style>\
+             <div style='position:absolute;transform:scale(1);margin:10px;width:400px;height:200px;padding:5px'>\
+             <div id=fixed style='position:fixed;top:10%;left:calc(25% - 2px);width:0;height:0;right:1px;bottom:auto'></div>\
+             <div style='width:200px;height:100px'>\
+             <div id=rel style='position:relative;top:10%;left:auto;right:25%'></div>\
+             <div id=sticky style='position:sticky;top:10%;bottom:auto'></div>\
+             </div></div>",
+        );
+        let v = |id: &str, p: &str| resolved_layout_value(&doc, by_id(&doc, id), p);
+        // The transformed ancestor is the containing block (padding box
+        // 410x210); an over-constrained axis keeps its computed value.
+        assert_eq!(v("fixed", "top").as_deref(), Some("21px"));
+        assert_eq!(v("fixed", "left").as_deref(), Some("100.5px"));
+        assert_eq!(v("fixed", "right").as_deref(), Some("1px"));
+        assert_eq!(v("fixed", "bottom").as_deref(), Some("189px"));
+        assert_eq!(v("rel", "top").as_deref(), Some("10px"));
+        assert_eq!(v("rel", "right").as_deref(), Some("50px"));
+        assert_eq!(v("rel", "left").as_deref(), Some("-50px"));
+        assert_eq!(v("rel", "bottom").as_deref(), Some("-10px"));
+        assert_eq!(v("sticky", "top").as_deref(), Some("10px"));
+        assert_eq!(v("sticky", "bottom"), None);
     }
 }

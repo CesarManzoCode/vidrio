@@ -142,6 +142,12 @@ pub fn install_window(agent: &mut Agent, state: &Rc<RealmState>) {
         ensure_interface(agent, state, id as Id);
     }
     if let Some(p) = state.proto(window) {
+        if INTERFACES[window as usize].global {
+            if let Some(parent) = agent.heap.object(p).proto() {
+                let named = crate::browser::window::create_window_properties(agent, realm, parent);
+                agent.heap.set_proto(p, Some(named));
+            }
+        }
         agent.heap.set_proto(global, Some(p));
     }
     define_instance_members(agent, state, global, window, true);

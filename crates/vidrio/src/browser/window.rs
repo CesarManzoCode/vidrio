@@ -328,6 +328,167 @@ impl HostObject for WindowProxy {
     }
 }
 
+// ----- the named properties object of Window (HTML §7.2.2.3) ---------------
+
+/// The `WindowProperties` object: the named properties object of `Window`
+/// (Web IDL §3.7.4), between `Window.prototype` and
+/// `EventTarget.prototype`. Its own properties are the named objects of
+/// the window of `realm`: child browsing contexts by name, then elements
+/// by ID or by `name`.
+pub struct WindowProperties {
+    pub realm: Realm,
+}
+
+impl Trace for WindowProperties {
+    fn trace(&self, _tracer: &mut Tracer) {}
+}
+
+/// Creates the named properties object of the window of `realm`, with
+/// prototype `proto`.
+pub fn create_window_properties(agent: &mut Agent, realm: Realm, proto: Object) -> Object {
+    let o = agent.heap.create_object(
+        Some(proto),
+        ObjectKind::Host(Rc::new(WindowProperties { realm })),
+    );
+    let tag = agent.symbols.to_string_tag;
+    let name = agent.heap.alloc_str("WindowProperties");
+    let desc = PropertyDescriptor {
+        value: Some(Value::String(name)),
+        writable: Some(false),
+        get: None,
+        set: None,
+        enumerable: Some(false),
+        configurable: Some(true),
+    };
+    // The object's own [[DefineOwnProperty]] refuses every definition.
+    let _ = internal::ordinary_define_own_property(agent, o, PropertyKey::Symbol(tag), desc);
+    o
+}
+
+fn is_window_properties(agent: &Agent, o: Object) -> bool {
+    match &agent.heap.object(o).kind {
+        ObjectKind::Host(h) => h.as_any().is::<WindowProperties>(),
+        _ => false,
+    }
+}
+
+impl WindowProperties {
+    /// The value of the named property `name` of the window, if `name` is
+    /// one of its supported property names.
+    fn named_value(&self, agent: &mut Agent, name: &str) -> Option<Value> {
+        if name.is_empty() {
+            return None;
+        }
+        let state = state_of(agent, self.realm)?;
+        if let (Some(ua), Some(ctx)) = (super::ua(), state.html.context.get()) {
+            let child = super::navigable::child_contexts(&ua, ctx)
+                .into_iter()
+                .find(|c| *c.name.borrow() == name);
+            if let Some(c) = child {
+                return Some(Value::Object(c.proxy));
+            }
+        }
+        let doc = state.document()?;
+        let elements = doc.borrow().window_named_elements(name);
+        match elements.as_slice() {
+            [] => None,
+            [one] => Some(Value::Object(crate::bindings::wrap_node(agent, &doc, *one))),
+            _ => {
+                let c = doc.borrow().window_named_collection(name);
+                Some(Value::Object(crate::bindings::platform::create(
+                    agent,
+                    &state,
+                    crate::bindings::generated::ids::HTMLCollection,
+                    crate::bindings::platform::Native::HtmlCollection(doc.clone(), c),
+                    None,
+                )))
+            }
+        }
+    }
+
+    /// The named property visibility algorithm (Web IDL §3.9) run on the
+    /// global object, skipping named properties objects in its chain.
+    fn visible(&self, agent: &mut Agent, key: PropertyKey) -> JsResult<bool> {
+        let Some(global) = state_of(agent, self.realm).and_then(|s| s.global.get()) else {
+            return Ok(false);
+        };
+        if internal::get_own_property(agent, global, key)?.is_some() {
+            return Ok(false);
+        }
+        let mut proto = internal::get_prototype_of(agent, global)?;
+        while let Some(p) = proto {
+            if !is_window_properties(agent, p)
+                && internal::get_own_property(agent, p, key)?.is_some()
+            {
+                return Ok(false);
+            }
+            proto = internal::get_prototype_of(agent, p)?;
+        }
+        Ok(true)
+    }
+}
+
+impl InternalMethods for WindowProperties {
+    fn set_prototype_of(
+        &self,
+        agent: &mut Agent,
+        o: Object,
+        proto: Option<Object>,
+    ) -> JsResult<bool> {
+        // SetImmutablePrototype.
+        Ok(agent.heap.object(o).proto() == proto)
+    }
+
+    fn prevent_extensions(&self, _agent: &mut Agent, _o: Object) -> JsResult<bool> {
+        Ok(false)
+    }
+
+    fn get_own_property(
+        &self,
+        agent: &mut Agent,
+        o: Object,
+        key: PropertyKey,
+    ) -> JsResult<Option<PropertyDescriptor>> {
+        if !matches!(key, PropertyKey::Symbol(_)) {
+            let name = agent.heap.key_to_rust(key);
+            if let Some(value) = self.named_value(agent, &name) {
+                if self.visible(agent, key)? {
+                    // [LegacyUnenumerableNamedProperties] on Window.
+                    return Ok(Some(PropertyDescriptor {
+                        value: Some(value),
+                        writable: Some(true),
+                        get: None,
+                        set: None,
+                        enumerable: Some(false),
+                        configurable: Some(true),
+                    }));
+                }
+            }
+        }
+        Ok(internal::ordinary_get_own_property(agent, o, key))
+    }
+
+    fn define_own_property(
+        &self,
+        _agent: &mut Agent,
+        _o: Object,
+        _key: PropertyKey,
+        _desc: PropertyDescriptor,
+    ) -> JsResult<bool> {
+        Ok(false)
+    }
+
+    fn delete(&self, _agent: &mut Agent, _o: Object, _key: PropertyKey) -> JsResult<bool> {
+        Ok(false)
+    }
+}
+
+impl HostObject for WindowProperties {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// A new `WindowProxy` object for context `id`.
 pub fn create_proxy(agent: &mut Agent, id: ContextId) -> Object {
     agent

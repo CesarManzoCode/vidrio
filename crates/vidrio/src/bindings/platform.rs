@@ -149,9 +149,9 @@ pub fn legacy_ops(iface: Id) -> Option<LegacyOps> {
         l.global |= def.global;
         next = def.parent;
     }
-    // The named properties of `Window` (HTML §7.2.2.3) belong to the
-    // document's named elements, which do not exist yet: the global
-    // object stays ordinary (LIMITATIONS.md).
+    // The named properties of `Window` (HTML §7.2.2.3) live on its named
+    // properties object (`browser::window::WindowProperties`): the
+    // global object itself stays ordinary.
     if l.global {
         return None;
     }
