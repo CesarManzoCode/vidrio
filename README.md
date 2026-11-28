@@ -17,16 +17,16 @@ El contrato técnico está en [`vault/CONTRACT.md`](vault/CONTRACT.md) y las fue
 | K1 | Arnés de medición y referencias (Firefox, Chromium, Servo, Boa) | Cerrada |
 | K2 | Motor JavaScript `vjs` medido con test262 | Cerrada |
 | K3 | Red, TLS, documento, DOM, bucle de eventos y WebDriver | Cerrada |
-| K4 | CSS, layout, texto, pintado y ventana | Pendiente |
+| K4 | CSS, layout, texto, pintado y ventana | Cerrada |
 | K5 | Conformidad y pisos de éxito | Pendiente |
 
 ## Resultados
 
-Los pisos de éxito son `R(total) ≥ R_servo(total)` en web-platform-tests, ningún directorio del alcance en cero, y `P ≥ P_boa` en test262. El piso de test262 se cumple desde K3. `R(total)` todavía no existe, porque vidrio aún no se mide en los 19 directorios de CSS.
+Los pisos de éxito son `R(total) ≥ R_servo(total)` en web-platform-tests, ningún directorio del alcance en cero, y `P ≥ P_boa` en test262. Desde K3 se cumple el piso de test262, y desde K4 ningún directorio del alcance está en cero. El piso de web-platform-tests todavía no se cumple: `R(total)` = **0.9410**, contra `R_servo(total)` = **0.9869**.
 
-Medición de `vjs` en K3, en esta PC, con test262 `9ae074624e2d`, el mismo corredor, las mismas 17 features excluidas y los mismos 92 012 escenarios que Boa (`bench/results/test262/vjs/b57e0ba2479a5a38.json` y `bench/results/ratio.json`):
+Medición de `vjs` en esta PC, con test262 `9ae074624e2d`, el mismo corredor, las mismas 17 features excluidas y los mismos 92 012 escenarios que Boa (`bench/results/test262/vjs/b57e0ba2479a5a38.json` y `bench/results/ratio.json`). El binario de `vjs` de K4 es el mismo de K3:
 
-| Área | `vjs` (K3) | `vjs` (K2) | Boa 0.22.0 |
+| Área | `vjs` (K3 y K4) | `vjs` (K2) | Boa 0.22.0 |
 | --- | ---: | ---: | ---: |
 | `test/language` | 43 776 / 43 802 | 43 738 / 43 802 | 43 437 / 43 802 |
 | `test/built-ins` | 46 863 / 46 885 | 46 698 / 46 885 | 45 861 / 46 885 |
@@ -36,23 +36,45 @@ Medición de `vjs` en K3, en esta PC, con test262 `9ae074624e2d`, el mismo corre
 
 Ningún escenario que pasaba en K2 falla en K3, y ninguno falla por tiempo límite. Los binarios `vidrio` y `vjs` solo enlazan bibliotecas permitidas.
 
-Medición de `vidrio` en K3, en esta PC, con web-platform-tests `77787fe5fe23` y el arnés oficial `./wpt run`, en los siete directorios de documento (`bench/results/wpt/vidrio/ffd9b5abe5486053-77787fe5fe23/` y `bench/results/ratio.json`):
+Medición de `vidrio` en K4, en esta PC, con web-platform-tests `77787fe5fe23` y el arnés oficial `./wpt run`, en los 26 directorios del alcance (`bench/results/wpt/vidrio/96580b5999f3f306-77787fe5fe23/` y `bench/results/ratio.json`):
 
 | Directorio | vidrio | Firefox | `R(D)` vs Firefox | `R(D)` vs Chromium | Pico de `memory.peak` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `html/syntax/parsing` | 2 372 | 7 867 | 0.3015 | 0.2919 | 903 741 440 B |
-| `html/syntax/serializing-html-fragments` | 369 | 352 | 1.0483 | 0.9814 | 782 716 928 B |
-| `dom` | 45 941 | 65 255 | 0.7040 | 0.6941 | 2 341 031 936 B |
-| `encoding` | 12 024 | 1 152 129 | 0.0104 | 0.0104 | 4 999 114 752 B |
-| `url` | 5 690 | 11 021 | 0.5163 | 0.4887 | 1 333 686 272 B |
-| `html/semantics/scripting-1` | 1 407 | 3 950 | 0.3562 | 0.3173 | 950 591 488 B |
-| `html/webappapis` | 1 969 | 3 371 | 0.5841 | 0.5491 | 1 572 102 144 B |
+| `html/syntax/parsing` | 7 413 | 7 867 | 0.9423 | 0.9121 | 1 411 297 280 B |
+| `html/syntax/serializing-html-fragments` | 370 | 352 | 1.0511 | 0.9840 | 993 091 584 B |
+| `dom` | 51 504 | 65 255 | 0.7893 | 0.7782 | 2 067 709 952 B |
+| `encoding` | 1 139 398 | 1 152 129 | 0.9890 | 0.9890 | 5 465 169 920 B |
+| `url` | 7 922 | 11 021 | 0.7188 | 0.6804 | 1 786 118 144 B |
+| `html/semantics/scripting-1` | 1 448 | 3 950 | 0.3666 | 0.3266 | 1 078 484 992 B |
+| `html/webappapis` | 1 980 | 3 371 | 0.5874 | 0.5521 | 1 549 623 296 B |
+| `css/css-syntax` | 284 | 347 | 0.8184 | 0.6455 | 888 569 856 B |
+| `css/css-values` | 4 197 | 6 150 | 0.6824 | 0.4149 | 1 065 549 824 B |
+| `css/css-variables` | 513 | 686 | 0.7478 | 0.7360 | 957 181 952 B |
+| `css/selectors` | 2 511 | 6 188 | 0.4058 | 0.4443 | 930 193 408 B |
+| `css/css-cascade` | 1 149 | 1 693 | 0.6787 | 0.6376 | 1 028 882 432 B |
+| `css/cssom` | 2 989 | 4 377 | 0.6829 | 0.6865 | 1 962 110 976 B |
+| `css/cssom-view` | 1 279 | 2 306 | 0.5546 | 0.5114 | 1 868 726 272 B |
+| `css/CSS2` | 6 827 | 8 534 | 0.8000 | 0.7810 | 1 050 943 488 B |
+| `css/css-display` | 475 | 570 | 0.8333 | 0.7230 | 979 447 808 B |
+| `css/css-box` | 290 | 917 | 0.3162 | 0.2866 | 993 857 536 B |
+| `css/css-sizing` | 1 809 | 5 636 | 0.3210 | 0.2663 | 939 671 552 B |
+| `css/css-position` | 603 | 1 626 | 0.3708 | 0.3335 | 1 032 949 760 B |
+| `css/css-flexbox` | 1 260 | 5 623 | 0.2241 | 0.2165 | 1 089 413 120 B |
+| `css/css-grid` | 4 375 | 15 268 | 0.2865 | 0.2540 | 1 199 681 536 B |
+| `css/css-tables` | 330 | 1 028 | 0.3210 | 0.2954 | 1 030 107 136 B |
+| `css/css-text` | 3 270 | 5 366 | 0.6094 | 0.4943 | 1 085 452 288 B |
+| `css/css-fonts` | 3 575 | 8 618 | 0.4148 | 0.4080 | 1 059 569 664 B |
+| `css/css-backgrounds` | 2 597 | 6 637 | 0.3913 | 0.3870 | 1 012 629 504 B |
+| `css/css-color` | 10 109 | 11 906 | 0.8491 | 0.8629 | 1 103 781 888 B |
+| **Total** | **1 258 477** | **1 337 421** | **0.9410** | **0.9329** | |
 
-Ningún directorio de documento queda con `R(D) = 0`. Además:
+Ningún directorio queda con `R(D) = 0`. Cada corrida quedó bajo el límite de 10 GiB. Además:
 
-- **HTTPS:** las pruebas `https` cargan por el TLS 1.3 propio de vidrio. En estos directorios, 11 de 25 terminan en `OK`.
-- **Crashtests:** el ejecutor de crashtests del arnés corre con vidrio, y `/dom/svg-insert-crash.html` da `PASS`.
-- **`third_party/test262` de WPT:** vidrio pasa 49 455 subtests de 53 794 pruebas, con un pico de 3 511 205 888 B.
+- **Reftests:** el ejecutor de reftests del arnés corre con vidrio. De los 14 147 reftests de CSS, 9 305 dan `PASS`. En `css/CSS2` dan `PASS` 5 180 de 6 243.
+- **Primer cuadro:** bajo Xvfb, el primer cuadro de `tests/first-frame/page.html` en la ventana X11 de vidrio coincide al píxel con `tests/first-frame/expected.png`.
+- **HTTPS:** las pruebas `https` cargan por el TLS 1.3 propio de vidrio. En los directorios de documento, 13 de 25 terminan en `OK` o `PASS`.
+- **Crashtests:** dan `PASS` 60 de 67 en los directorios de documento y 323 de 332 en CSS.
+- **`third_party/test262` de WPT:** vidrio pasa 49 714 subtests de 53 794 pruebas, con un pico de 3 201 298 432 B.
 
 Medición de referencia de K1, en esta PC, con web-platform-tests `77787fe5fe23` y test262 `9ae074624e2d` (salida de `bench/ratio.py` en `bench/results/ratio.json`):
 

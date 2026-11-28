@@ -4,6 +4,43 @@ Cambios y decisiones de vidrio por versión, en términos del producto.
 
 ## [Sin publicar]
 
+### K4 — CSS, layout, texto, pintado y ventana
+
+#### Añadido
+
+- **CSS:** tokenizador y parser de CSS Syntax 3 con reglas anidadas, media queries, `@import`, `@media`, `@supports`, `@layer`, `@namespace`, `@font-face`, `@property` y `@scope`, hojas de `<style>` y `<link rel=stylesheet>`, y CSSOM: hojas construibles, `adoptedStyleSheets`, reglas, `element.style`, `MediaList`, el namespace `CSS` y `matchMedia`.
+- **Valores y cascada:** base de datos de propiedades con sus gramáticas, colores de CSS Color 4 y 5, `color-mix()`, gradientes, funciones matemáticas, `var()` y `attr()` con propiedades personalizadas registradas, hoja de agente de usuario e indicaciones de presentación de HTML, y una cascada con orígenes, capas, ámbitos e `!important`. `getComputedStyle` devuelve valores computados y, donde dependen del layout, valores resueltos.
+- **Fuentes y texto:** lectura de OpenType (TrueType y CFF), WOFF y WOFF2 con un decodificador Brotli propio, índice de las fuentes de `/usr/share/fonts` con las familias genéricas de D-15 y respaldo en Noto, shaping con ligaduras y kerning, rasterizado de glifos con antialiasing, y la API CSS Font Loading (`FontFace` y `document.fonts`).
+- **Layout:** bloque e inline con flotantes, márgenes que colapsan, cortes de línea de UAX #14 y bidi de UAX #9; posicionado relativo, absoluto, fijo y `sticky`; overflow y contenedores de scroll; `display`, box y sizing con palabras clave intrínsecas y `aspect-ratio`; flex, grid con subgrid y tablas con bordes separados y colapsados.
+- **Pintado:** lista de pintado en el orden del Apéndice E de CSS 2 con fondos, bordes, `border-radius`, `border-image`, sombras, contornos y opacidad; rasterizado propio con antialiasing; decodificadores PNG, GIF y JPEG, y un codificador PNG para las capturas de WebDriver.
+- **Ventana y CSSOM View:** `vidrio URL` abre una ventana X11 de 800×600 en (0, 0) y entrega sus cuadros por MIT-SHM. Recibe clics, teclado, rueda y cambios de tamaño. CSSOM View aporta rectángulos de cliente, métricas de offset, client y scroll, métodos de desplazamiento, `elementFromPoint` y `caretPositionFromPoint`.
+- **DOM y formularios:** `element.style`, `dataset`, envío de formularios con `form.submit()` y los miembros de URL de `a`, `area` y `base`.
+
+#### Medido
+
+- **web-platform-tests en los 26 directorios del alcance:** `R(total)` contra Firefox = 0.9410 y contra Chromium = 0.9329. El piso `R(total) ≥ R_servo(total)` (0.9869) todavía no se cumple.
+- **Directorios de CSS:** ninguno queda en cero. `R(D)` contra Firefox va de 0.2241 en `css/css-flexbox` a 0.8491 en `css/css-color`; los 19 juntos suman 48 442 unidades contra 93 476 de Firefox.
+- **Directorios de documento:** `R(D)` contra Firefox de 0.9423 en `html/syntax/parsing`, 1.0511 en `html/syntax/serializing-html-fragments`, 0.7893 en `dom`, 0.9890 en `encoding` (0.0104 en K3), 0.7188 en `url`, 0.3666 en `html/semantics/scripting-1` y 0.5874 en `html/webappapis`.
+- **Reftests y primer cuadro:** de los 14 147 reftests de CSS, 9 305 dan `PASS`. El primer cuadro de la página de prueba en la ventana X11 coincide al píxel con la imagen esperada bajo Xvfb.
+- **Crashtests:** dan `PASS` 60 de 67 en los directorios de documento (1 en K3) y 323 de 332 en CSS.
+- **test262:** sin cambios, porque el binario `vjs` es el mismo de K3: 91 956 de 92 012 escenarios (`P` = 0.9994).
+- **Memoria:** cada corrida quedó bajo el límite de 10 GiB; el pico más alto fue 5 465 169 920 B, en `encoding`.
+
+#### Corregido
+
+- **vidrio:**
+  - Una sustitución de `var()` que crece de forma exponencial ya no agota la memoria: pasados 65 536 tokens, el valor es inválido.
+  - Las listas de valores muy largas (100 000 `repeat()` en `grid-template-columns`) se emparejan en tiempo lineal.
+  - Los reftests del arnés ya no terminan en `ERROR`: `outerWidth` y `outerHeight` existen, y `POST /window/rect` acepta la petición y deja la ventana fija.
+  - El primer `requestAnimationFrame` corre con el reloj real.
+  - `HTMLCollection` y `NamedNodeMap` son iterables.
+  - Una referencia de WebDriver a un documento reemplazado responde `stale element reference`.
+  - Los márgenes sobrerrestringidos usan la `direction` del bloque contenedor.
+  - Los anchos iniciales de borde valen 0 cuando el borde no tiene estilo.
+  - El texto en Liberation Sans recibe el kerning de GPOS.
+- **vnet:** el decodificador Brotli inicializa el anillo de distancias en el orden de RFC 7932.
+- **Arnés:** una corrida de WPT que muere antes de escribir su reporte se repite en la siguiente invocación, en lugar de darse por hecha con un reporte vacío.
+
 ### K3 — Red, documento, DOM, bucle de eventos y WebDriver
 
 #### Añadido
