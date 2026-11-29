@@ -507,3 +507,40 @@ fn style_element_disabled_toggles_its_sheet() {
     );
     assert_eq!(r, "false,block,true,true,inline,false");
 }
+
+#[test]
+fn range_boundaries_move_to_another_document() {
+    let (mut agent, realm) = window(PAGE);
+    let r = run(
+        &mut agent,
+        realm,
+        r#"(function () {
+  var other = document.implementation.createHTMLDocument("x");
+  var p = other.createElement("p");
+  p.textContent = "abc";
+  other.body.appendChild(p);
+  var range = document.createRange();
+  range.selectNodeContents(document.body);
+  range.setEnd(p.firstChild, 2);
+  if (range.startContainer !== p.firstChild || range.startOffset !== 2) return "setEnd start";
+  if (range.endContainer !== p.firstChild || range.endOffset !== 2) return "setEnd end";
+  range.setStart(document.body, 1);
+  if (range.startContainer !== document.body || range.endContainer !== document.body) return "back";
+  try { range.setStart(p.firstChild, 9); return "no IndexSizeError"; }
+  catch (e) { if (e.name !== "IndexSizeError") return "setStart threw " + e.name; }
+  if (range.startContainer !== document.body) return "moved on error";
+  try { range.setStartBefore(other.createElement("i")); return "no InvalidNodeTypeError"; }
+  catch (e) { if (e.name !== "InvalidNodeTypeError") return "setStartBefore threw " + e.name; }
+  range.selectNode(p);
+  if (range.startContainer !== other.body || range.startOffset !== 0 || range.endOffset !== 1) return "selectNode";
+  if (range.commonAncestorContainer !== other.body) return "common ancestor";
+  var mine = document.createRange();
+  try { range.compareBoundaryPoints(4, mine); return "no NotSupportedError"; }
+  catch (e) { if (e.name !== "NotSupportedError") return "how threw " + e.name; }
+  try { range.compareBoundaryPoints(0, mine); return "no WrongDocumentError"; }
+  catch (e) { if (e.name !== "WrongDocumentError") return "documents threw " + e.name; }
+  return "ok";
+})()"#,
+    );
+    assert_eq!(r, "ok");
+}

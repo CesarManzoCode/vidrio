@@ -1134,17 +1134,7 @@ fn new_range_object(
         Native::Range(doc.clone(), id),
         proto,
     );
-    let weak = Rc::downgrade(doc);
-    agent.heap.add_finalizer(
-        o,
-        Box::new(move || {
-            if let Some(d) = weak.upgrade() {
-                if let Ok(mut d) = d.try_borrow_mut() {
-                    d.release_range(id);
-                }
-            }
-        }),
-    );
+    release_range_on_death(agent, o, doc, id);
     o
 }
 
@@ -2247,6 +2237,20 @@ fn range(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> R {
             let c = doc.borrow().common_ancestor_container(id);
             wrap(agent, &doc, c)
         }
+        Op::Range_setStart
+        | Op::Range_setEnd
+        | Op::Range_setStartBefore
+        | Op::Range_setStartAfter
+        | Op::Range_setEndBefore
+        | Op::Range_setEndAfter
+        | Op::Range_selectNode
+        | Op::Range_selectNodeContents
+            if arg_opt_node(agent, inv, 0).is_some_and(|(nd, _)| !Rc::ptr_eq(&nd, &doc)) =>
+        {
+            let (nd, n) = arg_node(agent, inv, 0)?;
+            move_range(agent, inv, &nd, n)?;
+            IdlValue::Undefined
+        }
         Op::Range_setStart | Op::Range_setEnd => {
             let n = node_arg(agent, 0)?;
             let offset = inv.usize(1);
@@ -2294,6 +2298,9 @@ fn range(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> R {
             let Some((sd, sid)) = source else {
                 return agent.type_error("The value is not a Range.");
             };
+            if how > crate::dom::range::how::END_TO_START {
+                return dom(agent, DomException::NotSupportedError);
+            }
             if !Rc::ptr_eq(&sd, &doc) {
                 return dom(agent, DomException::WrongDocumentError);
             }
@@ -2350,6 +2357,69 @@ fn range(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> R {
         Op::Range_stringifier => string(doc.borrow().range_to_string(id)),
         op => return not_implemented(agent, op),
     })
+}
+
+/// A boundary of the live range `this` set to `node` of another document
+/// (DOM §5.5): the range's root changes, so the range moves to that
+/// document, collapsed at the new boundary point (or around the selected
+/// node). If the operation throws, the range stays where it was. The slot
+/// in the old document stays taken until the wrapper dies, so that its
+/// finalizer never releases a reused id.
+fn move_range(agent: &mut Agent, inv: &Invocation, doc: &DocRef, node: NodeId) -> JsResult<()> {
+    let Some(this) = inv.this.as_ref() else {
+        return illegal(agent);
+    };
+    let r = {
+        let mut d = doc.borrow_mut();
+        let id = d.create_range();
+        let r = match inv.op {
+            Op::Range_setStart => d.range_set_start(id, node, inv.usize(1)),
+            Op::Range_setEnd => d.range_set_end(id, node, inv.usize(1)),
+            Op::Range_setStartBefore => d.range_set_start_before(id, node),
+            Op::Range_setStartAfter => d.range_set_start_after(id, node),
+            Op::Range_setEndBefore => d.range_set_end_before(id, node),
+            Op::Range_setEndAfter => d.range_set_end_after(id, node),
+            Op::Range_selectNode => d.range_select_node(id, node),
+            _ => d.range_select_node_contents(id, node),
+        };
+        match r {
+            Ok(()) => {
+                match inv.op {
+                    Op::Range_setStart | Op::Range_setStartBefore | Op::Range_setStartAfter => {
+                        d.range_collapse(id, true)
+                    }
+                    Op::Range_setEnd | Op::Range_setEndBefore | Op::Range_setEndAfter => {
+                        d.range_collapse(id, false)
+                    }
+                    _ => {}
+                }
+                Ok(id)
+            }
+            Err(e) => {
+                d.release_range(id);
+                Err(e)
+            }
+        }
+    };
+    let id = ok(agent, r)?;
+    *this.get().native.borrow_mut() = Native::Range(doc.clone(), id);
+    release_range_on_death(agent, this.object, doc, id);
+    Ok(())
+}
+
+/// Releases the live range `id` of `doc` when the wrapper `o` dies.
+fn release_range_on_death(agent: &mut Agent, o: Object, doc: &DocRef, id: RangeId) {
+    let weak = Rc::downgrade(doc);
+    agent.heap.add_finalizer(
+        o,
+        Box::new(move || {
+            if let Some(d) = weak.upgrade() {
+                if let Ok(mut d) = d.try_borrow_mut() {
+                    d.release_range(id);
+                }
+            }
+        }),
+    );
 }
 
 // ----- traversal ------------------------------------------------------------------
