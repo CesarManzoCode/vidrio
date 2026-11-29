@@ -381,8 +381,6 @@ pub const LONGHANDS: &[&str] = &[
     "font",
     "font-synthesis",
     "font-variant",
-    "grid",
-    "grid-template",
     "mask",
     "marker",
     "offset",
@@ -430,6 +428,12 @@ pub enum Kind {
     GridLine,
     /// `grid-area`: up to four lines separated by `/`.
     GridArea,
+    /// `grid-template`: `none`, rows `/` columns, or rows of area
+    /// strings with their line names and sizes (css-grid-2 §7.4).
+    GridTemplate,
+    /// `grid`: a `grid-template`, or an auto-flow axis with its implicit
+    /// track sizes (css-grid-2 §7.8).
+    Grid,
 }
 
 const fn sh(
@@ -863,6 +867,27 @@ pub static SHORTHANDS: &[Shorthand] = &[
             ("grid-column-start", "auto"),
             ("grid-row-end", "auto"),
             ("grid-column-end", "auto"),
+        ],
+    ),
+    sh(
+        "grid-template",
+        Kind::GridTemplate,
+        &[
+            ("grid-template-rows", "none"),
+            ("grid-template-columns", "none"),
+            ("grid-template-areas", "none"),
+        ],
+    ),
+    sh(
+        "grid",
+        Kind::Grid,
+        &[
+            ("grid-template-rows", "none"),
+            ("grid-template-columns", "none"),
+            ("grid-template-areas", "none"),
+            ("grid-auto-rows", "auto"),
+            ("grid-auto-columns", "auto"),
+            ("grid-auto-flow", "row"),
         ],
     ),
 ];
@@ -3897,25 +3922,6 @@ pub const UNEXPANDED_SHORTHANDS: &[(&str, &[&str])] = &[
             "font-variant-east-asian",
             "font-variant-position",
             "font-variant-emoji",
-        ],
-    ),
-    (
-        "grid",
-        &[
-            "grid-template-rows",
-            "grid-template-columns",
-            "grid-template-areas",
-            "grid-auto-rows",
-            "grid-auto-columns",
-            "grid-auto-flow",
-        ],
-    ),
-    (
-        "grid-template",
-        &[
-            "grid-template-rows",
-            "grid-template-columns",
-            "grid-template-areas",
         ],
     ),
     (

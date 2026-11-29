@@ -665,6 +665,262 @@ fn expand(sh: &Shorthand, tokens: &[Token]) -> Option<Vec<Vec<Token>>> {
             let ce = parts.get(3).map_or_else(|| line_default(&cs), |p| join(p));
             Some(vec![rs, cs, re, ce])
         }
+        Kind::GridTemplate => grid_template(&comps).map(|t| t.to_vec()),
+        Kind::Grid => {
+            if !comps.iter().any(|c| is_ident_in(c, &["auto-flow"])) {
+                let [rows, cols, areas] = grid_template(&comps)?;
+                return Some(vec![rows, cols, areas, initial(3), initial(4), initial(5)]);
+            }
+            let parts = split_slash(&comps);
+            let [left, right] = &parts[..] else {
+                return None;
+            };
+            if left.is_empty() || right.is_empty() {
+                return None;
+            }
+            let none = || tokenize("none");
+            match (auto_flow(left), auto_flow(right)) {
+                (Some((dense, sizes)), None) => {
+                    let flow = tokenize(if dense { "row dense" } else { "row" });
+                    let rows = if sizes.is_empty() {
+                        initial(3)
+                    } else {
+                        join(&sizes)
+                    };
+                    Some(vec![none(), join(right), none(), rows, initial(4), flow])
+                }
+                (None, Some((dense, sizes))) => {
+                    let flow = tokenize(if dense { "column dense" } else { "column" });
+                    let cols = if sizes.is_empty() {
+                        initial(4)
+                    } else {
+                        join(&sizes)
+                    };
+                    Some(vec![join(left), none(), none(), initial(3), cols, flow])
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+fn is_block(c: &[Token]) -> bool {
+    c.first() == Some(&Token::LeftBracket)
+}
+
+fn is_string(c: &[Token]) -> bool {
+    matches!(c, [Token::String(_)])
+}
+
+/// The names inside a `<line-names>` component.
+fn line_names(c: &[Token]) -> Vec<Token> {
+    c[1..c.len() - 1]
+        .iter()
+        .filter(|t| **t != Token::Whitespace)
+        .cloned()
+        .collect()
+}
+
+/// `[ auto-flow && dense? ] <track-size>*` at the start of one side of
+/// `grid`: whether it is dense and the implicit track sizes, or `None`
+/// without `auto-flow`.
+fn auto_flow<'a>(side: &[&'a [Token]]) -> Option<(bool, Vec<&'a [Token]>)> {
+    let (mut flow, mut dense) = (false, false);
+    let mut i = 0;
+    while let Some(c) = side.get(i) {
+        if is_ident_in(c, &["auto-flow"]) && !flow {
+            flow = true;
+        } else if is_ident_in(c, &["dense"]) && !dense {
+            dense = true;
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    if !flow {
+        return None;
+    }
+    // A keyword after the sizes (`auto-flow / auto-flow`, `10px dense`)
+    // leaves them invalid for `grid-auto-*` too.
+    Some((dense, side[i..].to_vec()))
+}
+
+/// The `grid-template-rows`, `grid-template-columns` and
+/// `grid-template-areas` of a `grid-template` value (css-grid-2 §7.4):
+/// `none`, rows `/` columns, or rows of area strings, each with its
+/// line names and an optional size, then optional `/` explicit columns.
+fn grid_template(comps: &[&[Token]]) -> Option<[Vec<Token>; 3]> {
+    let none = || tokenize("none");
+    if let [c] = comps {
+        if is_ident_in(c, &["none"]) {
+            return Some([none(), none(), none()]);
+        }
+    }
+    let parts = split_slash(comps);
+    if parts.len() > 2 || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    if !comps.iter().any(|c| is_string(c)) {
+        let [rows, cols] = &parts[..] else {
+            return None;
+        };
+        return Some([join(rows), join(cols), none()]);
+    }
+    let not_track = ["none", "subgrid", "masonry", "auto-flow", "dense"];
+    let is_size = |c: &[Token]| {
+        !is_block(c)
+            && !is_string(c)
+            && !is_ident_in(c, &not_track)
+            && !matches!(c.first(), Some(Token::Function(f)) if f.eq_ignore_ascii_case("repeat"))
+    };
+    let cols = match parts.get(1) {
+        Some(p) if p.iter().all(|c| is_block(c) || is_size(*c)) => join(p),
+        Some(_) => return None,
+        None => none(),
+    };
+    // `lines[i]` are the names of the line before row `i`.
+    let rows_part = &parts[0];
+    let mut lines: Vec<Vec<Token>> = vec![Vec::new()];
+    let mut strings: Vec<&[Token]> = Vec::new();
+    let mut sizes: Vec<Option<&[Token]>> = Vec::new();
+    let mut i = 0;
+    while i < rows_part.len() {
+        if is_block(rows_part[i]) {
+            lines.last_mut()?.extend(line_names(rows_part[i]));
+            i += 1;
+        }
+        let s = *rows_part.get(i).filter(|c| is_string(**c))?;
+        strings.push(s);
+        i += 1;
+        let size = rows_part.get(i).copied().filter(|c| is_size(*c));
+        if size.is_some() {
+            i += 1;
+        }
+        sizes.push(size);
+        let mut after = Vec::new();
+        if let Some(c) = rows_part.get(i).filter(|c| is_block(**c)) {
+            after = line_names(c);
+            i += 1;
+        }
+        lines.push(after);
+    }
+    let mut rows = Vec::new();
+    for (i, names) in lines.iter().enumerate() {
+        if !names.is_empty() {
+            if !rows.is_empty() {
+                rows.push(Token::Whitespace);
+            }
+            rows.push(Token::LeftBracket);
+            for (j, n) in names.iter().enumerate() {
+                if j > 0 {
+                    rows.push(Token::Whitespace);
+                }
+                rows.push(n.clone());
+            }
+            rows.push(Token::RightBracket);
+        }
+        if let Some(size) = sizes.get(i) {
+            if !rows.is_empty() {
+                rows.push(Token::Whitespace);
+            }
+            match size {
+                Some(s) => rows.extend_from_slice(s),
+                None => rows.push(Token::Ident("auto".into())),
+            }
+        }
+    }
+    Some([rows, cols, join(&strings)])
+}
+
+/// Serializes `grid-template` from its longhands' serialized values
+/// (rows, columns, areas); empty if they cannot be written as one.
+fn serialize_grid_template(values: &[String]) -> String {
+    let (rows, cols, areas) = (&values[0], &values[1], &values[2]);
+    let is_none = |v: &str| v.eq_ignore_ascii_case("none");
+    if is_none(areas) {
+        if is_none(rows) && is_none(cols) {
+            return "none".to_string();
+        }
+        return format!("{rows} / {cols}");
+    }
+    let row_tokens = tokenize(rows);
+    let row_comps = components(&row_tokens);
+    let area_tokens = tokenize(areas);
+    let strings = components(&area_tokens);
+    let col_tokens = tokenize(cols);
+    let not_explicit = |c: &[Token]| {
+        is_ident_in(c, &["none", "subgrid", "masonry"])
+            || matches!(c.first(), Some(Token::Function(f)) if f.eq_ignore_ascii_case("repeat"))
+    };
+    if row_comps.iter().any(|c| not_explicit(*c))
+        || (!is_none(cols) && components(&col_tokens).iter().any(|c| not_explicit(*c)))
+    {
+        return String::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut row = 0;
+    for c in &row_comps {
+        if is_block(c) {
+            out.push(serialize_tokens(c));
+            continue;
+        }
+        let Some(s) = strings.get(row) else {
+            return String::new();
+        };
+        out.push(serialize_tokens(s));
+        if !is_ident_in(c, &["auto"]) {
+            out.push(serialize_tokens(c));
+        }
+        row += 1;
+    }
+    if row != strings.len() {
+        return String::new();
+    }
+    let mut text = out.join(" ");
+    if !is_none(cols) {
+        text.push_str(" / ");
+        text.push_str(cols);
+    }
+    text
+}
+
+/// Serializes `grid` from its longhands' serialized values (rows,
+/// columns, areas, auto rows, auto columns, auto flow): the
+/// `grid-template` form while the implicit grid is initial, the
+/// `auto-flow` form otherwise; empty if neither fits.
+fn serialize_grid(values: &[String]) -> String {
+    let is = |i: usize, k: &str| values[i].eq_ignore_ascii_case(k);
+    if is(3, "auto") && is(4, "auto") && is(5, "row") {
+        return serialize_grid_template(&values[..3]);
+    }
+    if !is(2, "none") {
+        return String::new();
+    }
+    let flow: Vec<String> = values[5].split(' ').map(str::to_ascii_lowercase).collect();
+    let dense = flow.iter().any(|f| f == "dense");
+    let column = flow.iter().any(|f| f == "column");
+    let keyword = if dense {
+        "auto-flow dense"
+    } else {
+        "auto-flow"
+    };
+    let with_sizes = |sizes: &str| {
+        if sizes.eq_ignore_ascii_case("auto") {
+            keyword.to_string()
+        } else {
+            format!("{keyword} {sizes}")
+        }
+    };
+    if column {
+        if !is(1, "none") || !is(3, "auto") {
+            return String::new();
+        }
+        format!("{} / {}", values[0], with_sizes(&values[4]))
+    } else {
+        if !is(0, "none") || !is(4, "auto") {
+            return String::new();
+        }
+        format!("{} / {}", with_sizes(&values[3]), values[1])
     }
 }
 
@@ -785,6 +1041,8 @@ fn serialize_shorthand(sh: &Shorthand, values: &[String]) -> String {
             }
             values[..n].join(" / ")
         }
+        Kind::GridTemplate => serialize_grid_template(values),
+        Kind::Grid => serialize_grid(values),
     }
 }
 
@@ -1445,5 +1703,93 @@ mod tests {
             serialize_tokens(&t),
             "1em url(\"ab\") \"x\\\"\" a/**/b #f00 1000 50% rgb(0, 0, 0)"
         );
+    }
+
+    #[test]
+    fn grid_template_shorthand_expands_and_serializes() {
+        let b =
+            DeclarationBlock::parse("grid-template: [t] \"a  a\" [m] [n] \"b b\" 1fr [e] / auto 0");
+        assert_eq!(
+            b.property_value("grid-template-rows"),
+            "[t] auto [m n] 1fr [e]"
+        );
+        assert_eq!(b.property_value("grid-template-columns"), "auto 0px");
+        assert_eq!(b.property_value("grid-template-areas"), "\"a a\" \"b b\"");
+        assert_eq!(
+            b.property_value("grid-template"),
+            "[t] \"a a\" [m n] \"b b\" 1fr [e] / auto 0px"
+        );
+        let t = |v: &str| DeclarationBlock::parse(&format!("grid-template: {v}"));
+        assert_eq!(t("none / none").property_value("grid-template"), "none");
+        assert_eq!(
+            t("[] 10px [] / [] auto []").property_value("grid-template"),
+            "10px / auto"
+        );
+        assert_eq!(t("\"a\" auto").property_value("grid-template"), "\"a\"");
+        for invalid in [
+            "auto",
+            "[a] 10px",
+            "\"a\" none",
+            "\"a\" 10px 10px",
+            "\"a\" [a] 10px",
+            "\"a\" [a] [a]",
+            "\"a\" / none",
+            "none / \"a\"",
+            "\"a\" / repeat(2, 1px)",
+            "\"a\" \"b c\"",
+        ] {
+            assert!(t(invalid).is_empty(), "{invalid}");
+        }
+        let b = DeclarationBlock::parse(
+            "grid-template-rows: auto; grid-template-columns: repeat(2, 1px); \
+             grid-template-areas: \"a b\"",
+        );
+        assert_eq!(b.property_value("grid-template"), "");
+    }
+
+    #[test]
+    fn grid_shorthand_expands_and_serializes() {
+        let g = |v: &str| DeclarationBlock::parse(&format!("grid: {v}"));
+        let b = g("10px / auto-flow dense 20px");
+        assert_eq!(b.property_value("grid-template-rows"), "10px");
+        assert_eq!(b.property_value("grid-template-columns"), "none");
+        assert_eq!(b.property_value("grid-auto-columns"), "20px");
+        assert_eq!(b.property_value("grid-auto-flow"), "column dense");
+        assert_eq!(b.property_value("grid"), "10px / auto-flow dense 20px");
+        let b = g("dense auto-flow 30px / 40px");
+        assert_eq!(b.property_value("grid-auto-flow"), "dense");
+        assert_eq!(b.property_value("grid-auto-rows"), "30px");
+        assert_eq!(b.property_value("grid"), "auto-flow dense 30px / 40px");
+        let b = g("none");
+        assert_eq!(b.property_value("grid-auto-flow"), "row");
+        assert_eq!(b.property_value("grid"), "none");
+        // An initial implicit grid serializes as `grid-template`.
+        assert_eq!(
+            g("auto-flow auto / 1px").property_value("grid"),
+            "none / 1px"
+        );
+        assert_eq!(
+            g("\"a\" [a] \"b\"").property_value("grid"),
+            "\"a\" [a] \"b\""
+        );
+        for invalid in [
+            "10px",
+            "auto-flow 1px",
+            "auto-flow / auto-flow",
+            "auto / auto-flow foo()",
+        ] {
+            assert!(g(invalid).is_empty(), "{invalid}");
+        }
+        let b = DeclarationBlock::parse("grid: 1px / 2px; grid-auto-flow: column");
+        assert_eq!(b.property_value("grid"), "");
+        assert_eq!(
+            b.serialize(),
+            "grid-template: 1px / 2px; grid-auto-rows: auto; grid-auto-columns: auto; \
+             grid-auto-flow: column;"
+        );
+        let b = DeclarationBlock::parse("grid: auto-flow 1px / 2px; grid-auto-columns: 3px");
+        assert_eq!(b.property_value("grid"), "");
+        let b = DeclarationBlock::parse("grid: auto-flow / 1px; grid-template-rows: 2px");
+        assert_eq!(b.property_value("grid"), "2px / 1px");
     }
 }

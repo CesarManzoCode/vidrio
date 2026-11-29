@@ -26,6 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::css::style::ComputedStyle;
+use crate::css::values::grammar::area_cells;
 use crate::css::values::{Value, number};
 
 use super::Ctx;
@@ -461,38 +462,6 @@ struct Areas {
     rows: usize,
     cols: usize,
     named: Vec<(String, [(usize, usize); 2])>,
-}
-
-fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()
-}
-
-/// The cells of one string (`None` for a null cell token); `None` when
-/// it has a trash token.
-fn area_cells(s: &str) -> Option<Vec<Option<String>>> {
-    let chars: Vec<char> = s.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{C}') {
-            i += 1;
-        } else if c == '.' {
-            while i < chars.len() && chars[i] == '.' {
-                i += 1;
-            }
-            out.push(None);
-        } else if is_name_char(c) {
-            let start = i;
-            while i < chars.len() && is_name_char(chars[i]) {
-                i += 1;
-            }
-            out.push(Some(chars[start..i].iter().collect()));
-        } else {
-            return None;
-        }
-    }
-    Some(out)
 }
 
 /// The named areas, if the strings make a grid of filled rectangles.

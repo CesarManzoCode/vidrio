@@ -895,7 +895,7 @@ pub fn parse_property(name: &str, tokens: &[Token]) -> Option<Option<Vec<Value>>
     let src = properties::property(name)?.grammar?;
     let g = compiled(src)?;
     let input = significant(&to_components(tokens));
-    Some(match_grammar(&g, &input).map(|v| canonical(name, v)))
+    Some(match_grammar(&g, &input).and_then(|v| canonical(name, v)))
 }
 
 /// The serialization of the specified value of `name` (see
@@ -904,10 +904,25 @@ pub fn specified(name: &str, tokens: &[Token]) -> Option<Option<String>> {
     parse_property(name, tokens).map(|v| v.map(|v| serialize_list(&v)))
 }
 
-/// The canonical forms CSSOM asks for beyond the grammar order.
-fn canonical(name: &str, values: Vec<Value>) -> Vec<Value> {
-    match name {
+/// The canonical forms CSSOM asks for beyond the grammar order, or
+/// `None` for a value the grammar matches but the property's prose
+/// rejects (`grid-template-areas` that are not rectangles).
+fn canonical(name: &str, values: Vec<Value>) -> Option<Vec<Value>> {
+    Some(match name {
         "display" => display(values),
+        "grid-template-areas" => template_areas(values)?,
+        "grid-template-rows" | "grid-template-columns" => {
+            if values.first().and_then(Value::keyword) == Some("subgrid") {
+                values
+            } else {
+                without_empty_line_names(values)
+            }
+        }
+        // `row` is the default axis: `row dense` is `dense`.
+        "grid-auto-flow" => match values.as_slice() {
+            [a, b] if a.keyword() == Some("row") => vec![b.clone()],
+            _ => values,
+        },
         "border-top-left-radius"
         | "border-top-right-radius"
         | "border-bottom-right-radius"
@@ -921,7 +936,106 @@ fn canonical(name: &str, values: Vec<Value>) -> Vec<Value> {
             _ => values,
         },
         _ => values,
+    })
+}
+
+fn is_area_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()
+}
+
+/// The cells of one `grid-template-areas` string (css-grid-2 §7.3): a
+/// named cell token, or `None` for a null cell token (a run of `.`);
+/// `None` when the string has a trash token.
+pub fn area_cells(s: &str) -> Option<Vec<Option<String>>> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{C}') {
+            i += 1;
+        } else if c == '.' {
+            while i < chars.len() && chars[i] == '.' {
+                i += 1;
+            }
+            out.push(None);
+        } else if is_area_name_char(c) {
+            let start = i;
+            while i < chars.len() && is_area_name_char(chars[i]) {
+                i += 1;
+            }
+            out.push(Some(chars[start..i].iter().collect()));
+        } else {
+            return None;
+        }
     }
+    Some(out)
+}
+
+/// `grid-template-areas` strings with their cells separated by single
+/// spaces and null cells as one `.`; `None` unless every string has the
+/// same, non-zero number of cells and every named area is a filled
+/// rectangle.
+fn template_areas(values: Vec<Value>) -> Option<Vec<Value>> {
+    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    for v in &values {
+        match v {
+            Value::String(s) => rows.push(area_cells(s)?),
+            _ => return Some(values),
+        }
+    }
+    let cols = rows.first()?.len();
+    if cols == 0 || rows.iter().any(|r| r.len() != cols) {
+        return None;
+    }
+    let mut seen: Vec<(&str, usize, usize, usize, usize)> = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            let Some(n) = cell.as_deref() else {
+                continue;
+            };
+            match seen.iter_mut().find(|a| a.0 == n) {
+                Some(a) => {
+                    a.1 = a.1.min(r);
+                    a.2 = a.2.max(r + 1);
+                    a.3 = a.3.min(c);
+                    a.4 = a.4.max(c + 1);
+                }
+                None => seen.push((n, r, r + 1, c, c + 1)),
+            }
+        }
+    }
+    for (n, r0, r1, c0, c1) in &seen {
+        if rows[*r0..*r1]
+            .iter()
+            .any(|row| row[*c0..*c1].iter().any(|cell| cell.as_deref() != Some(*n)))
+        {
+            return None;
+        }
+    }
+    Some(
+        rows.iter()
+            .map(|row| {
+                let cells: Vec<&str> = row.iter().map(|c| c.as_deref().unwrap_or(".")).collect();
+                Value::String(cells.join(" "))
+            })
+            .collect(),
+    )
+}
+
+/// A track list without its empty `[]` line names, inside `repeat()`
+/// too (they name nothing).
+fn without_empty_line_names(values: Vec<Value>) -> Vec<Value> {
+    values
+        .into_iter()
+        .filter(|v| !matches!(v, Value::Block(names) if names.is_empty()))
+        .map(|v| match v {
+            Value::Function(name, args) if name == "repeat" => {
+                Value::Function(name, without_empty_line_names(args))
+            }
+            v => v,
+        })
+        .collect()
 }
 
 /// The shortest serialization of `display` (css-display-3 §2.8).
@@ -1051,5 +1165,33 @@ mod tests {
         assert_eq!(d("inline list-item").as_deref(), Some("inline list-item"));
         let invalid = crate::css::tokenizer::tokenize("block block");
         assert_eq!(specified("display", &invalid), Some(None));
+    }
+
+    #[test]
+    fn grid_longhands_take_their_canonical_form() {
+        let v = |name: &str, t: &str| {
+            let tokens = crate::css::tokenizer::tokenize(t);
+            specified(name, &tokens).flatten()
+        };
+        assert_eq!(
+            v("grid-template-areas", "\"a   a\" \"..  b\"").as_deref(),
+            Some("\"a a\" \". b\"")
+        );
+        assert_eq!(v("grid-template-areas", "\"a b\" \"b a\""), None);
+        assert_eq!(v("grid-template-areas", "\"a\" \"b c\""), None);
+        assert_eq!(v("grid-template-areas", "\"a #\""), None);
+        assert_eq!(
+            v("grid-template-rows", "[] 10px [] repeat(2, [] 1fr)").as_deref(),
+            Some("10px repeat(2, 1fr)")
+        );
+        assert_eq!(v("grid-auto-flow", "row dense").as_deref(), Some("dense"));
+        assert_eq!(
+            v("grid-auto-flow", "dense column").as_deref(),
+            Some("column dense")
+        );
+        assert_eq!(
+            area_cells("a ... b-1"),
+            Some(vec![Some("a".into()), None, Some("b-1".into())])
+        );
     }
 }
