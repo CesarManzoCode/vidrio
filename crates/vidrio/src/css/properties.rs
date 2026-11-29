@@ -877,6 +877,19 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("page-break-after", "break-after"),
     ("page-break-before", "break-before"),
     ("page-break-inside", "break-inside"),
+    // css-flexbox-1 Appendix A.
+    ("-webkit-align-content", "align-content"),
+    ("-webkit-align-items", "align-items"),
+    ("-webkit-align-self", "align-self"),
+    ("-webkit-flex", "flex"),
+    ("-webkit-flex-basis", "flex-basis"),
+    ("-webkit-flex-direction", "flex-direction"),
+    ("-webkit-flex-flow", "flex-flow"),
+    ("-webkit-flex-grow", "flex-grow"),
+    ("-webkit-flex-shrink", "flex-shrink"),
+    ("-webkit-flex-wrap", "flex-wrap"),
+    ("-webkit-justify-content", "justify-content"),
+    ("-webkit-order", "order"),
 ];
 
 /// The descriptors of `@font-face`.
@@ -4202,6 +4215,9 @@ mod tests {
             assert!(is_supported(name));
         }
         assert_eq!(canonical("word-wrap"), Some("overflow-wrap"));
+        assert_eq!(canonical("-webkit-flex"), Some("flex"));
+        assert_eq!(canonical("-webkit-order"), Some("order"));
+        assert!(!all_names().any(|n| n.starts_with("-webkit-flex")));
         assert_eq!(property_of_attribute("cssFloat"), "float");
         assert_eq!(
             property_of_attribute("border_top_width"),

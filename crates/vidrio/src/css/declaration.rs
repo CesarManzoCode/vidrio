@@ -461,21 +461,25 @@ fn expand(sh: &Shorthand, tokens: &[Token]) -> Option<Vec<Vec<Token>>> {
                     return Some(vec![tokenize("1"), tokenize("1"), tokenize("auto")]);
                 }
             }
-            // `<'flex-grow'> <'flex-shrink'>? || <'flex-basis'>`
+            // `<'flex-grow'> <'flex-shrink'>? || <'flex-basis'>`, each
+            // part checked with its longhand's grammar.
+            fn factor(c: &[Token]) -> bool {
+                matches!(grammar::parse_property("flex-grow", c), Some(Some(_)))
+            }
             let mut grow: Option<Vec<Token>> = None;
             let mut shrink: Option<Vec<Token>> = None;
             let mut basis: Option<Vec<Token>> = None;
             let mut i = 0;
             while i < comps.len() {
                 let c = comps[i];
-                if grow.is_none() && is_number(c) {
+                if grow.is_none() && factor(c) {
                     grow = Some(c.to_vec());
-                    if comps.get(i + 1).is_some_and(|n| is_number(n)) {
+                    if comps.get(i + 1).is_some_and(|n| factor(n)) {
                         shrink = Some(comps[i + 1].to_vec());
                         i += 1;
                     }
                 } else if basis.is_none()
-                    && (is_length_percentage(c) || is_ident_in(c, &["auto", "content"]))
+                    && matches!(grammar::parse_property("flex-basis", c), Some(Some(_)))
                 {
                     basis = Some(c.to_vec());
                 } else {
@@ -1397,6 +1401,17 @@ mod tests {
         assert_eq!(b.property_value("border-top-width"), "medium");
         let b = DeclarationBlock::parse("flex: 1");
         assert_eq!(b.property_value("flex"), "1 1 0%");
+        let b = DeclarationBlock::parse("flex: 0 fit-content");
+        assert_eq!(b.property_value("flex-basis"), "fit-content");
+        assert_eq!(b.property_value("flex-grow"), "0");
+        let b = DeclarationBlock::parse("flex: calc(1) calc(2 + 1) calc(3px)");
+        assert_eq!(b.property_value("flex"), "calc(1) calc(3) calc(3px)");
+        let b = DeclarationBlock::parse("flex: calc(-1) calc(-1) 0");
+        assert_eq!(b.property_value("flex"), "calc(-1) calc(-1) 0px");
+        assert!(DeclarationBlock::parse("flex: 1 10px 2").is_empty());
+        let b = DeclarationBlock::parse("-webkit-flex: inherit");
+        assert_eq!(b.serialize(), "flex: inherit;");
+        assert_eq!(b.property_value("-webkit-flex-grow"), "inherit");
         let b = DeclarationBlock::parse("overflow: hidden; border-radius: 1px 2px / 3px");
         assert_eq!(
             b.serialize(),

@@ -633,6 +633,7 @@ fn lay_box(
                 s.clone(),
             );
             f.children = inner.children;
+            f.definite_height = children_cbh.is_some();
             for ch in &mut f.children {
                 ch.translate(bp.left, bp.top);
             }

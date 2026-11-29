@@ -121,8 +121,9 @@ fn leaf_value(n: &Node) -> Option<Value> {
 }
 
 /// Resolves a math function with `ctx` (and percentages against `basis`
-/// in pixels, when known): a single value when it simplifies to one,
-/// otherwise the function with its simplified tree.
+/// in pixels, when known): a single value, clamped to the function's
+/// range, when it simplifies to one, otherwise the function with its
+/// simplified tree.
 pub fn compute_math(m: &Math, ctx: &Context, basis: Option<f64>) -> Value {
     let relative = |v: f64, u: &str| ctx.length(v, u);
     let r = Resolver {
@@ -131,7 +132,11 @@ pub fn compute_math(m: &Math, ctx: &Context, basis: Option<f64>) -> Value {
         symbol: None,
     };
     let root = m.resolve(&r);
+    let clamp = |v: f64| m.range.map_or(v, |(lo, hi)| v.clamp(lo, hi));
     match leaf_value(&root) {
+        Some(Value::Number(v)) => Value::Number(clamp(v)),
+        Some(Value::Percentage(v)) => Value::Percentage(clamp(v)),
+        Some(Value::Dimension(v, u)) => Value::Dimension(clamp(v), u),
         Some(v) => v,
         None => Value::Math(Box::new(m.with_root(root))),
     }
@@ -428,6 +433,19 @@ mod tests {
             Some("5px")
         );
         assert_eq!(computed("z-index", "calc(2.5)", &ctx).as_deref(), Some("3"));
+        // Math functions are clamped to the property's range.
+        assert_eq!(
+            computed("flex-basis", "calc(10px - 1em)", &ctx).as_deref(),
+            Some("0px")
+        );
+        assert_eq!(
+            computed("flex-grow", "calc(-1)", &ctx).as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            computed("margin-top", "calc(10px - 1em)", &ctx).as_deref(),
+            Some("-6px")
+        );
         assert_eq!(computed("opacity", "50%", &ctx).as_deref(), Some("0.5"));
         assert_eq!(
             computed("background-color", "red", &ctx).as_deref(),

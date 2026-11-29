@@ -305,6 +305,11 @@ pub struct Fragment {
     /// separated borders model: its borders and background are not
     /// painted (CSS 2 §17.6.1.1).
     pub empty_hidden: bool,
+    /// Layout resolved the percentage heights of the box's content
+    /// against its height (a definite height, css-sizing-3 §2 and
+    /// css-flexbox-1 §9.8): a specified or ratio height, a flexed or
+    /// stretched flex item, a grid item laid out in its area.
+    pub definite_height: bool,
 }
 
 impl Fragment {
@@ -326,6 +331,7 @@ impl Fragment {
             grid_area: None,
             collapsed_borders: None,
             empty_hidden: false,
+            definite_height: false,
         }
     }
 

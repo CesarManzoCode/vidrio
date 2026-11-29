@@ -333,3 +333,33 @@ fn nested_percentages_resolve_against_flexed_sizes() {
     assert_eq!(rect(&d, &t, "inner"), r(0.0, 0.0, 100.0, 40.0));
     assert_eq!(rect(&d, &t, "b"), r(0.0, 80.0, 100.0, 20.0));
 }
+
+#[test]
+fn relative_percentage_insets_use_definite_flexed_heights() {
+    // A stretched row item, a flexed column item and a percentage height
+    // inside a stretched item are definite, so `top: 50%` resolves
+    // against them; an item of an auto-height column container is not,
+    // and its `top: 50%` is `auto`.
+    let Some((d, t)) = lay(concat!(
+        "<div style='display:flex;height:100px'>",
+        "<div id=s><div id=sg style='position:relative;top:50%;width:10px;height:10px'></div></div>",
+        "<div><div id=p style='height:50%'>",
+        "<div id=pg style='position:relative;top:50%;width:10px;height:10px'></div></div></div>",
+        "</div>",
+        "<div style='display:flex;flex-direction:column;height:100px'>",
+        "<div id=c style='flex:1'>",
+        "<div id=cg style='position:relative;top:50%;width:10px;height:10px'></div></div>",
+        "</div>",
+        "<div style='display:flex;flex-direction:column'>",
+        "<div id=a style='flex:1'>",
+        "<div id=ag style='position:relative;top:50%;width:10px;height:10px'></div></div>",
+        "</div>",
+    )) else {
+        return;
+    };
+    let top = |id: &str| rect(&d, &t, id).y;
+    assert_eq!(top("sg") - top("s"), 50.0);
+    assert_eq!(top("pg") - top("p"), 25.0);
+    assert_eq!(top("cg") - top("c"), 50.0);
+    assert_eq!(top("ag") - top("a"), 0.0);
+}

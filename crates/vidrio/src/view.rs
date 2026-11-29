@@ -921,6 +921,9 @@ pub fn resolved_layout_value(doc: &DocRef, node: NodeId, property: &str) -> Opti
     if property.starts_with("grid-template-") {
         return tree.grid_template(node, property).map(str::to_string);
     }
+    if property == "min-width" || property == "min-height" {
+        return resolved_min_size(doc, &tree, node, property);
+    }
     let f = tree.first_fragment(node)?;
     let side = |s: &crate::layout::fragment::Sides, name: &str| match name {
         "top" => s.top,
@@ -964,6 +967,49 @@ pub fn resolved_layout_value(doc: &DocRef, node: NodeId, property: &str) -> Opti
         }
         "top" | "right" | "bottom" | "left" => resolved_inset(doc, &tree, node, f, property),
         _ => None,
+    }
+}
+
+/// The resolved value of an `auto` `min-width` or `min-height`: it stays
+/// `auto` on a box that is a flex or grid item or has an `aspect-ratio`
+/// other than `auto`, and is `0px` otherwise, always on an element without
+/// a box (css-sizing-3 §3.1.1, as the reference browsers serialize it).
+/// `None` for other values.
+fn resolved_min_size(
+    doc: &DocRef,
+    tree: &FragmentTree,
+    node: NodeId,
+    property: &str,
+) -> Option<String> {
+    let s = style::computed_style(doc, node)?;
+    if s.text(property) != "auto" {
+        return None;
+    }
+    if tree.first_fragment(node).is_none() {
+        return Some("0px".to_string());
+    }
+    let out_of_flow = matches!(s.text("position").as_str(), "absolute" | "fixed");
+    let item = !out_of_flow
+        && parent_box_display(doc, node)
+            .is_some_and(|d| matches!(d.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid"));
+    let ratio = s.text("aspect-ratio") != "auto";
+    (!item && !ratio).then(|| "0px".to_string())
+}
+
+/// The computed `display` of the element whose box contains `node`'s:
+/// the nearest ancestor element that is not `display: contents`.
+fn parent_box_display(doc: &DocRef, node: NodeId) -> Option<String> {
+    let mut at = node;
+    loop {
+        let parent = doc.borrow().parent(at)?;
+        if !doc.borrow().is_element(parent) {
+            return None;
+        }
+        let display = style::computed_style(doc, parent)?.text("display");
+        if display != "contents" {
+            return Some(display);
+        }
+        at = parent;
     }
 }
 
@@ -1204,5 +1250,26 @@ mod tests {
         assert_eq!(v("rel", "bottom").as_deref(), Some("-10px"));
         assert_eq!(v("sticky", "top").as_deref(), Some("10px"));
         assert_eq!(v("sticky", "bottom"), None);
+    }
+
+    #[test]
+    fn auto_min_sizes_resolve_to_zero_outside_flex_and_grid_items() {
+        let doc = doc_of(
+            "<!DOCTYPE html><div id=block></div><div id=ratio style='aspect-ratio:1/1'></div>\
+             <div style='display:flex'><i id=item></i><i id=hidden style='display:none'></i>\
+             <b style='display:contents'><i id=nested></i></b>\
+             <i id=fixed style='min-width:10px;min-height:auto'></i></div>\
+             <div style='display:none'><div style='display:grid'><i id=none></i></div></div>",
+        );
+        let v = |id: &str, p: &str| resolved_layout_value(&doc, by_id(&doc, id), p);
+        assert_eq!(v("block", "min-width").as_deref(), Some("0px"));
+        assert_eq!(v("block", "min-height").as_deref(), Some("0px"));
+        assert_eq!(v("ratio", "min-width"), None);
+        assert_eq!(v("item", "min-height"), None);
+        assert_eq!(v("nested", "min-width"), None);
+        assert_eq!(v("hidden", "min-width").as_deref(), Some("0px"));
+        assert_eq!(v("none", "min-height").as_deref(), Some("0px"));
+        assert_eq!(v("fixed", "min-width"), None);
+        assert_eq!(v("fixed", "min-height"), None);
     }
 }

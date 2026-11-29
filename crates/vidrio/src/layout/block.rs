@@ -800,6 +800,7 @@ fn layout_detached(ctx: &mut Ctx, b: &BoxNode, cb: Cb, kind: FragmentKind) -> (F
                 ch.translate(bp.left, bp.top);
             }
             frag.children = children;
+            frag.definite_height = spec_h.is_some();
             (w, h)
         }
     };
@@ -1132,6 +1133,7 @@ fn flow_block(
     frag.rect.width = w + bp.horizontal();
     frag.rect.height = h + bp.vertical();
     frag.children = children;
+    frag.definite_height = spec_h.is_some();
     for ch in &mut frag.children {
         ch.translate(-bx, -top);
     }
@@ -1289,7 +1291,7 @@ fn independent_box(ctx: &mut Ctx, b: &BoxNode, w: f64, cb: Cb) -> (Fragment, f64
     let s = &b.style;
     let m = Model::of(s, cb.width);
     let bp = m.bp();
-    let (kind, h, children) = match &b.kind {
+    let (kind, h, children, definite) = match &b.kind {
         BoxKind::Replaced(r) => {
             let (used_w, h) = replaced_size(ctx, b, r, Some(cb.width), cb.height);
             // Keep the used width; the height follows the ratio when it
@@ -1298,7 +1300,7 @@ fn independent_box(ctx: &mut Ctx, b: &BoxNode, w: f64, cb: Cb) -> (Fragment, f64
                 (true, Some(q)) if (used_w - w).abs() > EPS => w / q,
                 _ => h,
             };
-            (FragmentKind::Replaced(r.kind), h, Vec::new())
+            (FragmentKind::Replaced(r.kind), h, Vec::new(), false)
         }
         BoxKind::Container(c) => {
             let explicit_h = specified_height(s, cb, bp.vertical());
@@ -1326,6 +1328,7 @@ fn independent_box(ctx: &mut Ctx, b: &BoxNode, w: f64, cb: Cb) -> (Fragment, f64
                 },
                 h,
                 children,
+                spec_h.is_some(),
             )
         }
     };
@@ -1337,6 +1340,7 @@ fn independent_box(ctx: &mut Ctx, b: &BoxNode, w: f64, cb: Cb) -> (Fragment, f64
     frag.rect.width = w + bp.horizontal();
     frag.rect.height = h + bp.vertical();
     frag.children = children;
+    frag.definite_height = definite;
     match &b.kind {
         BoxKind::Container(c) => {
             if let Some(marker) = &c.marker {

@@ -258,11 +258,15 @@ fn is_scroll_container(f: &Fragment, view: &Viewport) -> bool {
     x.scrolls() || y.scrolls()
 }
 
-/// The height of the box is definite for the percentages inside it.
+/// The height of the box is definite for the percentages inside it: as
+/// layout resolved them, or a fixed `height`.
 fn definite_height(f: &Fragment) -> bool {
     match f.kind {
         FragmentKind::Viewport | FragmentKind::OutOfFlow => true,
-        _ => matches!(values::size(&f.style, "height"), Size::Lp(l) if !l.has_percent()),
+        _ => {
+            f.definite_height
+                || matches!(values::size(&f.style, "height"), Size::Lp(l) if !l.has_percent())
+        }
     }
 }
 

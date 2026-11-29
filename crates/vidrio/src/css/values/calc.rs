@@ -190,6 +190,9 @@ pub struct Math {
     pub percent: PercentAs,
     /// The function was written as `calc()`.
     pub calc: bool,
+    /// The range of the value it stands for, applied when it resolves
+    /// to a single value (css-values-4 §10.12).
+    pub range: super::Range,
 }
 
 const MATH_FUNCTIONS: &[&str] = &[
@@ -455,6 +458,7 @@ pub fn parse_with(cv: &ComponentValue, percent: PercentAs, symbols: &[&str]) -> 
         ty,
         percent,
         calc: name.eq_ignore_ascii_case("calc"),
+        range: None,
     })
 }
 
@@ -1052,6 +1056,7 @@ impl Math {
             ty: self.ty,
             percent: self.percent,
             calc: true,
+            range: self.range,
         }
     }
 }

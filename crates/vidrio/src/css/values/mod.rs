@@ -453,8 +453,9 @@ pub fn parse_numeric(cv: &ComponentValue, ty: Numeric, range: Range) -> Option<V
         }
         ComponentValue::Function(name, _) if calc::is_math_function(name) => {
             for (want, percent) in ty.calc_types() {
-                if let Some(m) = calc::parse(cv, percent) {
+                if let Some(mut m) = calc::parse(cv, percent) {
                     if m.ty == want {
+                        m.range = range;
                         return Some(Value::Math(Box::new(m)));
                     }
                 }
