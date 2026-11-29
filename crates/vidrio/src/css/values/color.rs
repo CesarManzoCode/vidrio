@@ -221,7 +221,7 @@ const A98_TO_XYZ: M3 = [
 const XYZ_TO_A98: M3 = [
     [
         1829569.0 / 896150.0,
-        -506331.0 / 2691145.0,
+        -506331.0 / 896150.0,
         -308931.0 / 896150.0,
     ],
     [
@@ -691,6 +691,28 @@ impl Absolute {
 
     /// Serializes the color (CSS Color 4 §15).
     pub fn to_css(&self) -> String {
+        // An `hsl()` or `hwb()` color with a missing component keeps its
+        // own function: `rgb()` and `color(srgb …)` cannot carry `none`.
+        let missing = self.c.iter().any(Option::is_none) || self.alpha.is_none();
+        if matches!(self.space, Space::Hsl | Space::Hwb) && missing {
+            let percent = |v: Option<f64>| match v {
+                Some(v) => format!("{}%", number(v)),
+                None => "none".to_string(),
+            };
+            let alpha = match self.alpha {
+                Some(a) if a == 1.0 => String::new(),
+                Some(a) => format!(" / {}", number(a)),
+                None => " / none".to_string(),
+            };
+            return format!(
+                "{}({} {} {}{})",
+                self.space.name(),
+                self.c[0].map_or("none".to_string(), number),
+                percent(self.c[1]),
+                percent(self.c[2]),
+                alpha
+            );
+        }
         if self.legacy {
             let [r, g, b, _] = self.rgba8();
             let alpha = self.alpha.unwrap_or(0.0).clamp(0.0, 1.0);
@@ -701,7 +723,7 @@ impl Absolute {
             };
         }
         let comp = |v: Option<f64>| match v {
-            Some(v) => number(v),
+            Some(v) => component(v),
             None => "none".to_string(),
         };
         let alpha = match self.alpha {
@@ -740,6 +762,20 @@ impl Absolute {
     }
 }
 
+/// A component of a modern color: a non-finite value keeps the math
+/// function that produced it.
+fn component(v: f64) -> String {
+    if v.is_nan() {
+        "calc(NaN)".to_string()
+    } else if v == f64::INFINITY {
+        "calc(infinity)".to_string()
+    } else if v == f64::NEG_INFINITY {
+        "calc(-infinity)".to_string()
+    } else {
+        number(v)
+    }
+}
+
 /// The alpha of a legacy color: two decimals when they keep the 8-bit
 /// value, otherwise three.
 fn legacy_alpha(a: f64) -> String {
@@ -752,6 +788,9 @@ fn legacy_alpha(a: f64) -> String {
 }
 
 /// Clamps and normalizes the components of a color written in `space`.
+/// Clamping keeps an infinity only where the range is unbounded; outside
+/// the legacy syntaxes a NaN component (`calc(NaN)`) is kept as written
+/// and becomes 0 when the color computes ([`censor`]).
 fn build(space: Space, mut c: [Option<f64>; 3], alpha: Option<f64>, legacy: bool) -> Absolute {
     let clamp = |v: &mut Option<f64>, lo: f64, hi: f64| {
         if let Some(x) = v {
@@ -776,6 +815,8 @@ fn build(space: Space, mut c: [Option<f64>; 3], alpha: Option<f64>, legacy: bool
         if let Some(x) = c[h] {
             c[h] = Some(if x.is_finite() {
                 x.rem_euclid(360.0)
+            } else if x.is_nan() && !legacy {
+                x
             } else {
                 0.0
             });
@@ -788,6 +829,12 @@ fn build(space: Space, mut c: [Option<f64>; 3], alpha: Option<f64>, legacy: bool
         alpha,
         legacy,
     }
+}
+
+/// The computed form of an absolute color: NaN components become 0.
+fn censor(a: &Absolute) -> Absolute {
+    let c = a.c.map(|v| v.map(|x| if x.is_nan() { 0.0 } else { x }));
+    Absolute { c, ..*a }
 }
 
 // ----- channels --------------------------------------------------------------------------
@@ -836,6 +883,17 @@ impl Channel {
     /// The value with 100% as `percent` and `symbol` resolving channel
     /// keywords; `Some(None)` for `none`.
     fn resolve(&self, percent: f64, symbol: &dyn Fn(&str) -> Option<f64>) -> Option<Option<f64>> {
+        self.resolve_with(percent, symbol, None)
+    }
+
+    /// [`Channel::resolve`] with `relative` resolving relative lengths
+    /// inside math functions.
+    fn resolve_with(
+        &self,
+        percent: f64,
+        symbol: &dyn Fn(&str) -> Option<f64>,
+        relative: Option<&dyn Fn(f64, &str) -> Option<f64>>,
+    ) -> Option<Option<f64>> {
         Some(match self {
             Channel::None => None,
             Channel::Number(v) | Channel::Angle(v) => Some(*v),
@@ -844,6 +902,7 @@ impl Channel {
             Channel::Calc(m) => {
                 let r = Resolver {
                     symbol: Some(symbol),
+                    relative,
                     ..Resolver::default()
                 };
                 let (v, unit) = m.value(&r)?;
@@ -932,18 +991,12 @@ impl HueMethod {
 pub struct Interpolation {
     pub space: Space,
     pub hue: HueMethod,
-    /// Written as `xyz` rather than `xyz-d65`.
-    pub xyz_alias: bool,
 }
 
 impl Interpolation {
     /// Serializes the method (`in oklch longer hue`).
     pub fn to_css(&self) -> String {
-        let name = if self.xyz_alias {
-            "xyz"
-        } else {
-            self.space.name()
-        };
+        let name = self.space.name();
         if self.space.is_polar() && self.hue != HueMethod::Shorter {
             format!("in {} {} hue", name, self.hue.name())
         } else {
@@ -976,19 +1029,57 @@ pub fn parse_interpolation(v: &[&ComponentValue]) -> Option<Interpolation> {
         },
         _ => return None,
     };
-    Some(Interpolation {
-        space,
-        hue,
-        xyz_alias: name == "xyz",
-    })
+    Some(Interpolation { space, hue })
 }
 
-/// A `color-mix()` function.
+/// A `<percentage [0,100]>` of `color-mix()` as written.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MixPercent {
+    Literal(f64),
+    /// A math function, kept as written in the specified value.
+    Calc(Box<Math>),
+}
+
+impl MixPercent {
+    /// The percentage, clamped to [0, 100]; `None` while a math function
+    /// cannot resolve yet.
+    fn value(&self) -> Option<f64> {
+        match self {
+            MixPercent::Literal(v) => Some(*v),
+            MixPercent::Calc(m) => m
+                .value(&Resolver::default())
+                .map(|(v, _)| v.clamp(0.0, 100.0)),
+        }
+    }
+
+    /// A math function resolved with `relative` lengths becomes literal.
+    fn with_lengths(&self, relative: &dyn Fn(f64, &str) -> Option<f64>) -> MixPercent {
+        if let MixPercent::Calc(m) = self {
+            let r = Resolver {
+                relative: Some(relative),
+                ..Resolver::default()
+            };
+            if let Some((v, _)) = m.value(&r) {
+                return MixPercent::Literal(v.clamp(0.0, 100.0));
+            }
+        }
+        self.clone()
+    }
+
+    fn to_css(&self) -> String {
+        match self {
+            MixPercent::Literal(v) => format!("{}%", number(*v)),
+            MixPercent::Calc(m) => m.to_css(),
+        }
+    }
+}
+
+/// A `color-mix()` function with one or more colors.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mix {
     /// `None` when the method was omitted (Oklab).
     pub method: Option<Interpolation>,
-    pub colors: [(Color, Option<f64>); 2],
+    pub colors: Vec<(Color, Option<MixPercent>)>,
 }
 
 /// A color in the relative color syntax.
@@ -997,7 +1088,6 @@ pub struct Relative {
     pub space: Space,
     /// Written as `color(from … <space> …)`.
     pub color_function: bool,
-    pub xyz_alias: bool,
     pub origin: Color,
     pub channels: [Channel; 3],
     pub alpha: Option<Channel>,
@@ -1015,6 +1105,69 @@ pub enum Color {
     Mix(Box<Mix>),
     Relative(Box<Relative>),
     LightDark(Box<Color>, Box<Color>),
+    /// `alpha(from <color> / <alpha>)` (CSS Color 5 §4.6).
+    Alpha(Box<Color>, Channel),
+    /// A color function whose math functions need relative lengths.
+    Unresolved(Box<Unresolved>),
+}
+
+/// A color function with a math function that resolves only with the
+/// element's font and viewport (`calc(50 + sign(1em - 10px) * 10)`).
+/// The other components are already resolved (in the units of the
+/// function: 0–255 for `rgb()`, numbers for the percentages of `hsl()`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unresolved {
+    pub space: Space,
+    /// `rgb()`, `hsl()` or `hwb()`.
+    pub legacy: bool,
+    pub channels: [Channel; 3],
+    pub alpha: Option<Channel>,
+}
+
+impl Unresolved {
+    fn to_css(&self) -> String {
+        let channels = self
+            .channels
+            .iter()
+            .map(Channel::to_css)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let alpha = match &self.alpha {
+            Some(Channel::Number(a)) if *a == 1.0 => String::new(),
+            Some(a) => format!(" / {}", a.to_css()),
+            None => String::new(),
+        };
+        match self.space {
+            Space::Srgb if self.legacy => format!("rgb({channels}{alpha})"),
+            space if space.is_predefined() => format!("color({} {channels}{alpha})", space.name()),
+            space => format!("{}({channels}{alpha})", space.name()),
+        }
+    }
+
+    /// The absolute color with `relative` resolving relative lengths.
+    fn resolve(&self, relative: &dyn Fn(f64, &str) -> Option<f64>) -> Option<Absolute> {
+        let scale = if self.space == Space::Srgb && self.legacy {
+            255.0
+        } else {
+            1.0
+        };
+        let refs = if scale == 255.0 {
+            [255.0; 3]
+        } else {
+            self.space.percent_reference()
+        };
+        let mut c = [None; 3];
+        for i in 0..3 {
+            c[i] = self.channels[i]
+                .resolve_with(refs[i], &no_symbol, Some(relative))?
+                .map(|v| v / scale);
+        }
+        let a = match &self.alpha {
+            Some(ch) => ch.resolve_with(1.0, &no_symbol, Some(relative))?,
+            None => Some(1.0),
+        };
+        Some(build(self.space, c, a, self.legacy))
+    }
 }
 
 /// What computing a color needs.
@@ -1034,36 +1187,28 @@ impl Color {
             Color::Named(n) | Color::System(n) => n.clone(),
             Color::CurrentColor => "currentcolor".to_string(),
             Color::LightDark(a, b) => format!("light-dark({}, {})", a.to_css(), b.to_css()),
+            Color::Alpha(origin, alpha) => {
+                format!("alpha(from {} / {})", origin.to_css(), alpha.to_css())
+            }
+            Color::Unresolved(u) => u.to_css(),
             Color::Mix(m) => {
                 let mut s = String::from("color-mix(");
-                if let Some(method) = &m.method {
+                // Oklab is the default method and is omitted.
+                if let Some(method) = m.method.filter(|m| m.space != Space::Oklab) {
                     s.push_str(&method.to_css());
                     s.push_str(", ");
                 }
-                let [(c1, p1), (c2, p2)] = &m.colors;
-                let (show1, show2) = match (p1, p2) {
-                    (None, None) => (None, None),
-                    (Some(a), None) => ((*a != 50.0).then_some(*a), None),
-                    (None, Some(b)) => ((*b != 50.0).then_some(100.0 - b), None),
-                    (Some(a), Some(b)) => {
-                        if *a == 50.0 && *b == 50.0 {
-                            (None, None)
-                        } else if a + b == 100.0 {
-                            (Some(*a), None)
-                        } else {
-                            (Some(*a), Some(*b))
-                        }
-                    }
-                };
-                s.push_str(&c1.to_css());
-                if let Some(p) = show1 {
-                    s.push_str(&format!(" {}%", number(p)));
-                }
-                s.push_str(", ");
-                s.push_str(&c2.to_css());
-                if let Some(p) = show2 {
-                    s.push_str(&format!(" {}%", number(p)));
-                }
+                let shown = shown_percentages(&m.colors);
+                let items: Vec<String> = m
+                    .colors
+                    .iter()
+                    .zip(shown)
+                    .map(|((c, _), p)| match p {
+                        Some(p) => format!("{} {}", c.to_css(), p),
+                        None => c.to_css(),
+                    })
+                    .collect();
+                s.push_str(&items.join(", "));
                 s.push(')');
                 s
             }
@@ -1079,7 +1224,7 @@ impl Color {
                     None => String::new(),
                 };
                 if r.color_function {
-                    let name = if r.xyz_alias { "xyz" } else { r.space.name() };
+                    let name = r.space.name();
                     format!(
                         "color(from {} {} {}{})",
                         r.origin.to_css(),
@@ -1104,7 +1249,7 @@ impl Color {
     /// resolves it.
     pub fn compute(&self, ctx: &ColorContext) -> Color {
         match self {
-            Color::Absolute(_) => self.clone(),
+            Color::Absolute(a) => Color::Absolute(censor(a)),
             Color::Named(n) => match named(n) {
                 Some(a) => Color::Absolute(a),
                 None => self.clone(),
@@ -1125,17 +1270,36 @@ impl Color {
                 }
             }
             Color::Mix(m) => {
-                let c1 = m.colors[0].0.compute(ctx);
-                let c2 = m.colors[1].0.compute(ctx);
-                if let (Color::Absolute(a), Color::Absolute(b)) = (&c1, &c2) {
-                    if let Some(r) = mix(m.method.as_ref(), a, m.colors[0].1, b, m.colors[1].1) {
-                        return Color::Absolute(r);
-                    }
+                let colors: Vec<(Color, Option<MixPercent>)> = m
+                    .colors
+                    .iter()
+                    .map(|(c, p)| (c.compute(ctx), p.clone()))
+                    .collect();
+                let absolute: Option<Vec<(Absolute, Option<f64>)>> = colors
+                    .iter()
+                    .map(|(c, p)| match (c, p) {
+                        (Color::Absolute(a), None) => Some((*a, None)),
+                        (Color::Absolute(a), Some(p)) => Some((*a, Some(p.value()?))),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(r) = absolute.and_then(|v| mix(m.method.as_ref(), &v)) {
+                    return Color::Absolute(r);
                 }
                 Color::Mix(Box::new(Mix {
                     method: m.method,
-                    colors: [(c1, m.colors[0].1), (c2, m.colors[1].1)],
+                    colors,
                 }))
+            }
+            Color::Unresolved(_) => self.clone(),
+            Color::Alpha(origin, alpha) => {
+                let origin = origin.compute(ctx);
+                if let Color::Absolute(o) = &origin {
+                    if let Some(c) = resolve_alpha(o, alpha) {
+                        return Color::Absolute(c);
+                    }
+                }
+                Color::Alpha(Box::new(origin), alpha.clone())
             }
             Color::Relative(r) => {
                 let origin = r.origin.compute(ctx);
@@ -1149,6 +1313,43 @@ impl Color {
                     ..(**r).clone()
                 }))
             }
+        }
+    }
+
+    /// The color with the math functions of its components (and of the
+    /// `color-mix()` percentages) resolved, `relative` giving relative
+    /// lengths in pixels; computing the color needs it first.
+    pub fn with_lengths(&self, relative: &dyn Fn(f64, &str) -> Option<f64>) -> Color {
+        match self {
+            Color::Unresolved(u) => match u.resolve(relative) {
+                Some(a) => Color::Absolute(a),
+                None => self.clone(),
+            },
+            Color::Mix(m) => Color::Mix(Box::new(Mix {
+                method: m.method,
+                colors: m
+                    .colors
+                    .iter()
+                    .map(|(c, p)| {
+                        (
+                            c.with_lengths(relative),
+                            p.as_ref().map(|p| p.with_lengths(relative)),
+                        )
+                    })
+                    .collect(),
+            })),
+            Color::Relative(r) => Color::Relative(Box::new(Relative {
+                origin: r.origin.with_lengths(relative),
+                ..(**r).clone()
+            })),
+            Color::LightDark(a, b) => Color::LightDark(
+                Box::new(a.with_lengths(relative)),
+                Box::new(b.with_lengths(relative)),
+            ),
+            Color::Alpha(origin, alpha) => {
+                Color::Alpha(Box::new(origin.with_lengths(relative)), alpha.clone())
+            }
+            _ => self.clone(),
         }
     }
 
@@ -1171,6 +1372,8 @@ impl Color {
             Color::Mix(m) => m.colors.iter().any(|(c, _)| c.uses_currentcolor()),
             Color::Relative(r) => r.origin.uses_currentcolor(),
             Color::LightDark(a, b) => a.uses_currentcolor() || b.uses_currentcolor(),
+            Color::Alpha(origin, _) => origin.uses_currentcolor(),
+            Color::Unresolved(_) => false,
             _ => false,
         }
     }
@@ -1178,21 +1381,46 @@ impl Color {
 
 // ----- mixing ----------------------------------------------------------------------------
 
-/// The interpolation fraction of the second color and the alpha
-/// multiplier of `color-mix()` percentages (CSS Color 5 §2.1).
-pub fn mix_weights(p1: Option<f64>, p2: Option<f64>) -> Option<(f64, f64)> {
-    let (p1, p2) = match (p1, p2) {
-        (None, None) => (50.0, 50.0),
-        (Some(a), None) => (a, 100.0 - a),
-        (None, Some(b)) => (100.0 - b, b),
-        (Some(a), Some(b)) => (a, b),
+/// The percentages of `color-mix()` with the omitted ones filled in
+/// (CSS Color 5 §2.1): they share what the given ones leave of 100%,
+/// never less than 0%.
+fn normalize_percentages(p: &[Option<f64>]) -> Vec<f64> {
+    let given: f64 = p.iter().flatten().sum();
+    let omitted = p.iter().filter(|x| x.is_none()).count();
+    let fill = if omitted > 0 {
+        (100.0 - given).max(0.0) / omitted as f64
+    } else {
+        0.0
     };
-    let sum = p1 + p2;
-    if sum <= 0.0 {
-        return None;
+    p.iter().map(|x| x.unwrap_or(fill)).collect()
+}
+
+/// The percentages a specified `color-mix()` serializes: as written when
+/// one is a math function; otherwise normalized, and all omitted when
+/// they are equal and add up to 100%.
+fn shown_percentages(colors: &[(Color, Option<MixPercent>)]) -> Vec<Option<String>> {
+    if colors
+        .iter()
+        .any(|(_, p)| matches!(p, Some(MixPercent::Calc(_))))
+    {
+        return colors
+            .iter()
+            .map(|(_, p)| p.as_ref().map(MixPercent::to_css))
+            .collect();
     }
-    let multiplier = if sum < 100.0 { sum / 100.0 } else { 1.0 };
-    Some((p2 / sum, multiplier))
+    let literal: Vec<Option<f64>> = colors
+        .iter()
+        .map(|(_, p)| match p {
+            Some(MixPercent::Literal(v)) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    let p = normalize_percentages(&literal);
+    let sum: f64 = p.iter().sum();
+    if (sum - 100.0).abs() < 1e-9 && p.iter().all(|v| (v - p[0]).abs() < 1e-9) {
+        return vec![None; p.len()];
+    }
+    p.iter().map(|v| Some(format!("{}%", number(*v)))).collect()
 }
 
 /// `c` converted to `space` with its missing components carried forward
@@ -1295,25 +1523,42 @@ pub fn interpolate(space: Space, hue: HueMethod, a: &Absolute, b: &Absolute, t: 
     }
 }
 
-/// The color of `color-mix()` with absolute colors: in the interpolation
-/// space, serialized as `rgb()` for `hsl` and `hwb`.
-pub fn mix(
-    method: Option<&Interpolation>,
-    a: &Absolute,
-    p1: Option<f64>,
-    b: &Absolute,
-    p2: Option<f64>,
-) -> Option<Absolute> {
-    let (t, multiplier) = mix_weights(p1, p2)?;
+/// The color of `color-mix()` with absolute colors and resolved
+/// percentages, in the interpolation space (CSS Color 5 §2.2): the colors
+/// mix one after another, each with its share of the running weight, and
+/// a total under 100% (or of 0%) scales the alpha.
+pub fn mix(method: Option<&Interpolation>, colors: &[(Absolute, Option<f64>)]) -> Option<Absolute> {
+    let (first, _) = colors.first()?;
+    let given: Vec<Option<f64>> = colors.iter().map(|(_, p)| *p).collect();
+    let mut weights = normalize_percentages(&given);
+    let sum: f64 = weights.iter().sum();
+    let multiplier = if sum <= 0.0 {
+        weights.iter_mut().for_each(|w| *w = 1.0);
+        0.0
+    } else if sum < 100.0 {
+        sum / 100.0
+    } else {
+        1.0
+    };
     let (space, hue) = match method {
         Some(m) => (m.space, m.hue),
         None => (Space::Oklab, HueMethod::Shorter),
     };
-    let mut r = interpolate(space, hue, a, b, t);
+    let mut r = carry_forward(first, space);
+    let mut running = weights[0];
+    for (i, (c, _)) in colors.iter().enumerate().skip(1) {
+        running += weights[i];
+        let t = if running > 0.0 {
+            weights[i] / running
+        } else {
+            0.0
+        };
+        r = interpolate(space, hue, &r, c, t);
+    }
     if let Some(alpha) = r.alpha.as_mut() {
         *alpha *= multiplier;
     }
-    r.legacy = matches!(space, Space::Hsl | Space::Hwb);
+    r.legacy = false;
     Some(r)
 }
 
@@ -1354,6 +1599,28 @@ fn resolve_relative(r: &Relative, origin: &Absolute) -> Option<Absolute> {
     Some(build(r.space, c, a, false))
 }
 
+/// The color of `alpha()` with an absolute origin: the origin in its own
+/// space (sRGB for the legacy syntaxes) with the alpha replaced; the
+/// `alpha` keyword alone keeps a missing alpha.
+fn resolve_alpha(origin: &Absolute, alpha: &Channel) -> Option<Absolute> {
+    let mut out = match origin.space {
+        Space::Hsl | Space::Hwb if origin.legacy => origin.convert(Space::Srgb),
+        _ => *origin,
+    };
+    out.legacy = false;
+    out.alpha = match alpha {
+        Channel::Symbol(s) if s == "alpha" => origin.alpha,
+        _ => {
+            let a = origin.alpha.unwrap_or(0.0);
+            let symbol = move |s: &str| (s == "alpha").then_some(a);
+            alpha
+                .resolve(1.0, &symbol)?
+                .map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })
+        }
+    };
+    Some(out)
+}
+
 // ----- parsing ---------------------------------------------------------------------------
 
 /// Parses a `<color>`.
@@ -1386,6 +1653,15 @@ pub fn parse(cv: &ComponentValue) -> Option<Color> {
                 "oklch" => color_function(Space::Oklch, &sig, false),
                 "color" => predefined(&sig),
                 "color-mix" => parse_mix(&sig),
+                "alpha" => match sig.as_slice() {
+                    [from, origin, ComponentValue::Token(Token::Delim('/')), a]
+                        if super::is_ident(from, "from") =>
+                    {
+                        let alpha = channel(a, false, &["alpha"])?;
+                        Some(Color::Alpha(Box::new(parse(origin)?), alpha))
+                    }
+                    _ => None,
+                },
                 "light-dark" => {
                     let parts = split_commas(&sig);
                     match parts.as_slice() {
@@ -1514,7 +1790,6 @@ fn color_function(space: Space, v: &[&ComponentValue], legacy_syntax: bool) -> O
         return Some(Color::Relative(Box::new(Relative {
             space,
             color_function: false,
-            xyz_alias: false,
             origin,
             channels,
             alpha,
@@ -1554,12 +1829,60 @@ fn color_function(space: Space, v: &[&ComponentValue], legacy_syntax: bool) -> O
             return None;
         }
         let channels = [chans[0].clone(), chans[1].clone(), chans[2].clone()];
-        let (c, a) = resolve_absolute(space, &channels, alpha.as_ref(), scale)?;
-        return Some(Color::Absolute(build(space, c, a, true)));
+        return absolute_or_unresolved(space, channels, alpha, scale, true);
     }
     let (channels, alpha) = modern(v, space, &[])?;
-    let (c, a) = resolve_absolute(space, &channels, alpha.as_ref(), scale)?;
-    Some(Color::Absolute(build(space, c, a, legacy)))
+    absolute_or_unresolved(space, channels, alpha, scale, legacy)
+}
+
+/// The color of written components: absolute, or [`Unresolved`] when a
+/// math function needs relative lengths (its other components resolved
+/// and clamped as written).
+fn absolute_or_unresolved(
+    space: Space,
+    channels: [Channel; 3],
+    alpha: Option<Channel>,
+    scale: f64,
+    legacy: bool,
+) -> Option<Color> {
+    if let Some((c, a)) = resolve_absolute(space, &channels, alpha.as_ref(), scale) {
+        return Some(Color::Absolute(build(space, c, a, legacy)));
+    }
+    let pending = |ch: &Channel| matches!(ch, Channel::Calc(_));
+    if !channels.iter().any(pending) && !alpha.as_ref().is_some_and(pending) {
+        return None;
+    }
+    // The resolved components, with the pending ones as 0.
+    let zero = |ch: &Channel| {
+        if pending(ch) {
+            Channel::Number(0.0)
+        } else {
+            ch.clone()
+        }
+    };
+    let fixed = [zero(&channels[0]), zero(&channels[1]), zero(&channels[2])];
+    let (c, a) = resolve_absolute(space, &fixed, alpha.as_ref().map(zero).as_ref(), scale)?;
+    let mut b = build(space, c, a, legacy);
+    if space == Space::Srgb && legacy {
+        b.c = b.c.map(|v| v.map(|x| x.clamp(0.0, 1.0)));
+    }
+    let resolved = |i: usize| {
+        if pending(&channels[i]) {
+            channels[i].clone()
+        } else {
+            b.c[i].map_or(Channel::None, |v| Channel::Number(v * scale))
+        }
+    };
+    let alpha = match &alpha {
+        Some(ch) if pending(ch) => Some(ch.clone()),
+        _ => Some(b.alpha.map_or(Channel::None, Channel::Number)),
+    };
+    Some(Color::Unresolved(Box::new(Unresolved {
+        space,
+        legacy,
+        channels: [resolved(0), resolved(1), resolved(2)],
+        alpha,
+    })))
 }
 
 /// `color()`.
@@ -1571,7 +1894,6 @@ fn predefined(v: &[&ComponentValue]) -> Option<Color> {
     };
     let name = rest.first()?.ident()?.to_ascii_lowercase();
     let space = Space::from_name(&name).filter(|s| s.is_predefined())?;
-    let xyz_alias = name == "xyz";
     match origin {
         Some(origin) => {
             let mut symbols: Vec<&str> = space.symbols().to_vec();
@@ -1580,7 +1902,6 @@ fn predefined(v: &[&ComponentValue]) -> Option<Color> {
             Some(Color::Relative(Box::new(Relative {
                 space,
                 color_function: true,
-                xyz_alias,
                 origin,
                 channels,
                 alpha,
@@ -1588,25 +1909,23 @@ fn predefined(v: &[&ComponentValue]) -> Option<Color> {
         }
         None => {
             let (channels, alpha) = modern(&rest[1..], space, &[])?;
-            let (c, a) = resolve_absolute(space, &channels, alpha.as_ref(), 1.0)?;
-            Some(Color::Absolute(build(space, c, a, false)))
+            absolute_or_unresolved(space, channels, alpha, 1.0, false)
         }
     }
 }
 
 /// A `<percentage [0,100]>` of `color-mix()`.
-fn mix_percentage(cv: &ComponentValue) -> Option<f64> {
+fn mix_percentage(cv: &ComponentValue) -> Option<MixPercent> {
     match cv {
-        ComponentValue::Token(Token::Percentage(n)) => {
-            (0.0..=100.0).contains(&n.value).then_some(n.value)
-        }
+        ComponentValue::Token(Token::Percentage(n)) => (0.0..=100.0)
+            .contains(&n.value)
+            .then_some(MixPercent::Literal(n.value)),
         ComponentValue::Function(name, _) if calc::is_math_function(name) => {
             let m = calc::parse(cv, PercentAs::Percent)?;
             if m.ty != calc::Type::PERCENT {
                 return None;
             }
-            let (v, _) = m.value(&Resolver::default())?;
-            Some(v.clamp(0.0, 100.0))
+            Some(MixPercent::Calc(Box::new(m)))
         }
         _ => None,
     }
@@ -1621,10 +1940,10 @@ fn parse_mix(v: &[&ComponentValue]) -> Option<Color> {
         }
         _ => (None, &parts[..]),
     };
-    if colors.len() != 2 {
+    if colors.is_empty() {
         return None;
     }
-    let mut out = Vec::with_capacity(2);
+    let mut out = Vec::with_capacity(colors.len());
     for part in colors {
         let (color, pct) = match part {
             [c] => (parse(c)?, None),
@@ -1636,16 +1955,9 @@ fn parse_mix(v: &[&ComponentValue]) -> Option<Color> {
         };
         out.push((color, pct));
     }
-    if let (Some(a), Some(b)) = (out[0].1, out[1].1) {
-        if a + b == 0.0 {
-            return None;
-        }
-    }
-    let second = out.pop()?;
-    let first = out.pop()?;
     Some(Color::Mix(Box::new(Mix {
         method,
-        colors: [first, second],
+        colors: out,
     })))
 }
 
@@ -1921,5 +2233,210 @@ mod tests {
             computed("color(xyz 0.1 0.2 0.3)"),
             "color(xyz-d65 0.1 0.2 0.3)"
         );
+    }
+
+    fn specified(text: &str) -> String {
+        parse_str(text).expect(text).to_css()
+    }
+
+    #[test]
+    fn color_mix_takes_one_or_more_colors() {
+        assert_eq!(computed("color-mix(in srgb, red)"), "color(srgb 1 0 0)");
+        assert_eq!(
+            computed("color-mix(in srgb, red 50%)"),
+            "color(srgb 1 0 0 / 0.5)"
+        );
+        assert_eq!(
+            computed("color-mix(in srgb, red, blue, lime)"),
+            "color(srgb 0.333333 0.333333 0.333333)"
+        );
+        // Omitted percentages share what is left of 100%, never below 0%.
+        assert_eq!(
+            computed("color-mix(in srgb, red 60%, lime, blue 40%)"),
+            "color(srgb 0.6 0 0.4)"
+        );
+        // A total of 0% mixes evenly with a transparent result.
+        assert_eq!(
+            computed("color-mix(in srgb, red 0%, blue 0%)"),
+            "color(srgb 0.5 0 0.5 / 0)"
+        );
+        assert!(parse_str("color-mix(in srgb)").is_none());
+        assert!(parse_str("color-mix(in srgb, red 150%, blue)").is_none());
+    }
+
+    #[test]
+    fn color_mix_specified_percentages() {
+        assert_eq!(
+            specified("color-mix(in srgb, red 10%, blue)"),
+            "color-mix(in srgb, red 10%, blue 90%)"
+        );
+        assert_eq!(
+            specified("color-mix(in srgb, red, blue 50%)"),
+            "color-mix(in srgb, red, blue)"
+        );
+        assert_eq!(
+            specified("color-mix(in srgb, red 60%, lime, blue 50%)"),
+            "color-mix(in srgb, red 60%, lime 0%, blue 50%)"
+        );
+        assert_eq!(
+            specified("color-mix(in srgb, red 100%)"),
+            "color-mix(in srgb, red)"
+        );
+        assert_eq!(
+            specified("color-mix(in srgb, red 50%)"),
+            "color-mix(in srgb, red 50%)"
+        );
+        // Math functions stay as written, and so do omitted percentages.
+        assert_eq!(
+            specified("color-mix(in hsl, red calc(20%), blue)"),
+            "color-mix(in hsl, red calc(20%), blue)"
+        );
+        // Oklab is the default method.
+        assert_eq!(
+            specified("color-mix(in oklab, red, blue)"),
+            "color-mix(red, blue)"
+        );
+    }
+
+    #[test]
+    fn hsl_and_hwb_mixes_keep_their_precision() {
+        // Not rounded to 8-bit `rgb()`.
+        assert_eq!(
+            computed("color-mix(in hsl, white, blue)"),
+            "color(srgb 0.625 0.625 0.875)"
+        );
+        assert_eq!(
+            computed("color-mix(in hwb, white, blue)"),
+            "color(srgb 0.5 0.5 1)"
+        );
+        // A powerless hue stays missing.
+        assert_eq!(computed("color-mix(in hsl, black)"), "hsl(none 0% 0%)");
+    }
+
+    #[test]
+    fn hsl_and_hwb_with_missing_components_keep_their_function() {
+        assert_eq!(computed("hsl(120 none 50%)"), "hsl(120 none 50%)");
+        assert_eq!(computed("hsl(none none none)"), "hsl(none none none)");
+        assert_eq!(
+            specified("hwb(none 20% 50% / none)"),
+            "hwb(none 20% 50% / none)"
+        );
+        assert_eq!(
+            specified("hsl(120 30 50 / none)"),
+            "hsl(120 30% 50% / none)"
+        );
+        assert_eq!(
+            specified("hsl(from hsl(none none none) h s l)"),
+            "hsl(from hsl(none none none) h s l)"
+        );
+        assert_eq!(
+            computed("hwb(from rebeccapurple h w none)"),
+            "hwb(270 20% none)"
+        );
+        assert_eq!(computed("hsl(120 0% 50%)"), "rgb(128, 128, 128)");
+    }
+
+    #[test]
+    fn non_finite_components_serialize_as_math_functions() {
+        assert_eq!(
+            specified("lab(50 calc(infinity) 0)"),
+            "lab(50 calc(infinity) 0)"
+        );
+        assert_eq!(specified("lch(50 10 calc(0 / 0))"), "lch(50 10 calc(NaN))");
+        assert_eq!(
+            specified("color(srgb 0 calc(-infinity) 0)"),
+            "color(srgb 0 calc(-infinity) 0)"
+        );
+        // NaN computes to 0; bounded ranges clamp infinities.
+        assert_eq!(computed("lab(calc(NaN) 0 0)"), "lab(0 0 0)");
+        assert_eq!(computed("color(srgb calc(NaN) 0 0)"), "color(srgb 0 0 0)");
+        assert_eq!(computed("lch(50 10 calc(NaN))"), "lch(50 10 0)");
+        assert_eq!(
+            computed("oklch(0.5 calc(infinity) 0)"),
+            "oklch(0.5 calc(infinity) 0)"
+        );
+        assert_eq!(computed("lch(50 calc(-infinity) 0)"), "lch(50 0 0)");
+        assert_eq!(computed("rgb(calc(NaN), 0, 0)"), "rgb(0, 0, 0)");
+    }
+
+    #[test]
+    fn xyz_serializes_as_xyz_d65() {
+        assert_eq!(
+            specified("color(from red xyz x y z)"),
+            "color(from red xyz-d65 x y z)"
+        );
+        assert_eq!(
+            specified("color-mix(in xyz, red, blue)"),
+            "color-mix(in xyz-d65, red, blue)"
+        );
+    }
+
+    #[test]
+    fn a98_rgb_round_trips() {
+        assert_eq!(
+            computed(
+                "color(from color(from color(xyz-d65 0.5 0.4 0.3) a98-rgb r g b) xyz-d65 x y z)"
+            ),
+            "color(xyz-d65 0.5 0.4 0.3)"
+        );
+        let c = Absolute {
+            space: Space::Srgb,
+            c: [Some(0.25), Some(0.5), Some(0.75)],
+            alpha: Some(1.0),
+            legacy: false,
+        }
+        .convert(Space::A98Rgb);
+        assert!((c.c[0].unwrap() - 0.346741).abs() < 1e-5, "{c:?}");
+    }
+
+    #[test]
+    fn alpha_function_replaces_the_alpha() {
+        assert_eq!(computed("alpha(from red / 0.5)"), "color(srgb 1 0 0 / 0.5)");
+        assert_eq!(computed("alpha(from red / 2)"), "color(srgb 1 0 0)");
+        assert_eq!(
+            computed("alpha(from rgba(255, 0, 0, 0.8) / calc(alpha + 0.1))"),
+            "color(srgb 1 0 0 / 0.9)"
+        );
+        assert_eq!(
+            computed("alpha(from rgb(0 255 0 / none) / alpha)"),
+            "color(srgb 0 1 0 / none)"
+        );
+        assert_eq!(
+            computed("alpha(from lab(50 20 -30) / 50%)"),
+            "lab(50 20 -30 / 0.5)"
+        );
+        assert_eq!(specified("alpha(from red / 50%)"), "alpha(from red / 50%)");
+        assert_eq!(
+            computed("alpha(from currentcolor / 0.5)"),
+            "alpha(from currentcolor / 0.5)"
+        );
+        assert!(parse_str("alpha(from red)").is_none());
+        assert!(parse_str("alpha(from red / r)").is_none());
+        assert!(parse_str("alpha(red / 0.5)").is_none());
+    }
+
+    #[test]
+    fn components_with_relative_lengths_resolve_when_computed() {
+        let c = parse_str("rgb(calc(50 + (sign(1em - 10px) * 10)), 400, -400, 50%)").unwrap();
+        let text = c.to_css();
+        assert!(text.starts_with("rgb(calc("), "{text}");
+        assert!(text.ends_with(") 255 0 / 0.5)"), "{text}");
+        let em = |v: f64, u: &str| (u == "em").then_some(v * 16.0);
+        let ctx = ColorContext::default();
+        assert_eq!(
+            c.with_lengths(&em).compute(&ctx).to_css(),
+            "rgba(60, 255, 0, 0.5)"
+        );
+        let lab = parse_str("lab(calc(50 + (sign(1em - 10px) * 10)) 30 50 / 50%)").unwrap();
+        assert_eq!(
+            lab.with_lengths(&em).compute(&ctx).to_css(),
+            "lab(60 30 50 / 0.5)"
+        );
+        let hsl = parse_str("hsl(calc(50deg + (sign(1em - 10px) * 10deg)) -100% 300% / 0.5)")
+            .unwrap()
+            .to_css();
+        assert!(hsl.ends_with(") 0 300 / 0.5)"), "{hsl}");
+        // Without lengths the color waits.
+        assert!(matches!(lab.compute(&ctx), Color::Unresolved(_)));
     }
 }

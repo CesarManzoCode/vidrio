@@ -283,6 +283,7 @@ fn is_color(c: &[Token]) -> bool {
             "color",
             "color-mix",
             "light-dark",
+            "alpha",
             "contrast-color",
             "var",
             "env",

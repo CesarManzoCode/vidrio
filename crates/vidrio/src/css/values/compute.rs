@@ -158,10 +158,10 @@ pub fn compute_value(v: &Value, ctx: &Context) -> Value {
             },
         },
         Value::Math(m) => compute_math(m, ctx, None),
-        Value::Color(c) => Value::Color(Box::new(c.compute(&ctx.color))),
+        Value::Color(c) => Value::Color(Box::new(compute_color(c, ctx))),
         Value::Image(i) => {
             let value = |x: &Value| compute_value(x, ctx);
-            let color = |c: &Color| c.compute(&ctx.color);
+            let color = |c: &Color| compute_color(c, ctx);
             Value::Image(Box::new(i.map(&value, &color)))
         }
         Value::Function(name, args) => Value::Function(
@@ -171,6 +171,13 @@ pub fn compute_value(v: &Value, ctx: &Context) -> Value {
         Value::Block(items) => Value::Block(items.iter().map(|a| compute_value(a, ctx)).collect()),
         _ => v.clone(),
     }
+}
+
+/// The computed color: math functions in its components resolved with
+/// the element's lengths, then [`Color::compute`].
+fn compute_color(c: &Color, ctx: &Context) -> Color {
+    let relative = |v: f64, u: &str| ctx.length(v, u);
+    c.with_lengths(&relative).compute(&ctx.color)
 }
 
 /// The computed values of a list.

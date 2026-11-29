@@ -267,11 +267,11 @@ fn color_mix_interpolates_with_premultiplied_alpha() {
     // Shorter hue: 0deg and 240deg meet at 300deg.
     assert_eq!(
         computed_color("color-mix(in hsl, red, blue)"),
-        "rgb(255, 0, 255)"
+        "color(srgb 1 0 1)"
     );
     assert_eq!(
         computed_color("color-mix(in hsl longer hue, red, blue)"),
-        "rgb(0, 255, 0)"
+        "color(srgb 0 1 0)"
     );
     // A missing component takes the other color's value.
     assert_eq!(
@@ -297,9 +297,14 @@ fn color_mix_interpolates_with_premultiplied_alpha() {
         color::parse_str("color-mix(in lch, red 30%, blue 70%)")
             .unwrap()
             .to_css(),
-        "color-mix(in lch, red 30%, blue)"
+        "color-mix(in lch, red 30%, blue 70%)"
     );
-    assert!(color::parse_str("color-mix(in srgb, red 0%, blue 0%)").is_none());
+    assert_eq!(
+        color::parse_str("color-mix(in srgb, red 0%, blue 0%)")
+            .unwrap()
+            .to_css(),
+        "color-mix(in srgb, red 0%, blue 0%)"
+    );
     // currentcolor keeps the mix until it is known.
     assert_eq!(
         computed_color("color-mix(in srgb, currentcolor, red)"),
