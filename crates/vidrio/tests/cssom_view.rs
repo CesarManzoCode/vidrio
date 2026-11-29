@@ -100,3 +100,29 @@ fn element_from_point_follows_painting_order() {
         "b,a,html"
     );
 }
+
+#[test]
+fn html_element_metadata_attributes_reflect() {
+    // check-layout-th.js names each subtest with `element.title`.
+    let (mut b, id) = page();
+    assert_eq!(
+        b.evaluate_to_string(
+            id,
+            "var a = document.getElementById('a'); \
+             var before = [a.title, a.lang, a.accessKey, a.dir].join('|'); \
+             a.setAttribute('title', 'box'); a.lang = 'es'; a.accessKey = 'k'; \
+             before + ':' + [a.title, a.getAttribute('lang'), a.getAttribute('accesskey')].join('|')"
+        ),
+        "|||:box|es|k"
+    );
+    // `dir` is limited to its known values, which come back lowercase.
+    assert_eq!(
+        b.evaluate_to_string(
+            id,
+            "var a = document.getElementById('a'); var r = []; \
+             a.dir = 'RTL'; r.push(a.dir, a.getAttribute('dir')); \
+             a.setAttribute('dir', 'sideways'); r.push(a.dir); r.join('|')"
+        ),
+        "rtl|RTL|"
+    );
+}

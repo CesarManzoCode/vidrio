@@ -61,6 +61,7 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         "HTMLScriptElement" => script_element(agent, inv, member),
         "HTMLIFrameElement" => iframe_element(agent, inv, member),
         "HTMLMetaElement" => meta_element(agent, inv, member),
+        "HTMLElement" => html_element(agent, inv, member),
         "HTMLHyperlinkElementUtils" | "HyperlinkElementUtils" => {
             super::hyperlink::hyperlink(agent, inv, member)
         }
@@ -1197,6 +1198,36 @@ fn meta_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> 
     Some(Ok(IdlValue::Undefined))
 }
 
+/// The metadata attributes of `HTMLElement`: `title`, `lang` and
+/// `accessKey` reflect their attribute, and `dir` reflects `dir` limited
+/// to `ltr`, `rtl` and `auto` (HTML 3.2.6).
+fn html_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> {
+    let attr = match member {
+        "get_title" | "set_title" => "title",
+        "get_lang" | "set_lang" => "lang",
+        "get_accessKey" | "set_accessKey" => "accesskey",
+        "get_dir" | "set_dir" => "dir",
+        _ => return None,
+    };
+    let (doc, el) = this_node(inv)?;
+    if member.starts_with("set_") {
+        set_attr(agent, &doc, el, attr, &inv.str(0));
+        return Some(Ok(IdlValue::Undefined));
+    }
+    if attr == "dir" {
+        let v = doc.borrow().get_attribute(el, "dir").map(dir_keyword);
+        return Some(Ok(IdlValue::string(v.flatten().unwrap_or(""))));
+    }
+    Some(Ok(reflect_string(&doc, el, attr)))
+}
+
+/// The canonical keyword of a `dir` attribute value, if it is one.
+fn dir_keyword(v: &str) -> Option<&'static str> {
+    ["ltr", "rtl", "auto"]
+        .into_iter()
+        .find(|k| v.eq_ignore_ascii_case(k))
+}
+
 // ----- DOMStringMap ----------------------------------------------------------------------
 
 /// The named properties of the `DOMStringMap` of `dataset`.
@@ -1361,6 +1392,14 @@ fn event_attribute(agent: &mut Agent, inv: &Invocation, owner: &str, member: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dir_is_limited_to_known_values() {
+        assert_eq!(dir_keyword("RtL"), Some("rtl"));
+        assert_eq!(dir_keyword("auto"), Some("auto"));
+        assert_eq!(dir_keyword(" ltr"), None);
+        assert_eq!(dir_keyword(""), None);
+    }
 
     #[test]
     fn base64_round_trips() {
