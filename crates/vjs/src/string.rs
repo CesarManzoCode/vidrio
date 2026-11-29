@@ -88,6 +88,62 @@ pub fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+/// First code point of the stand-ins for lone surrogates in source text:
+/// U+D800..U+DFFF map in order to U+10F800..U+10FFFF (private use).
+const SURROGATE_STAND_IN: u32 = 0x10_F800;
+
+/// Source text for the parser from code units that may hold lone
+/// surrogates, which a Rust string cannot. Each lone surrogate becomes its
+/// stand-in, and the flag says the stand-ins are in use, so string
+/// constants restore them ([`restore_lone_surrogates`]). When the code
+/// units already hold a stand-in code point the mapping would be
+/// ambiguous, and the conversion is lossy (flag `false`).
+pub fn source_from_units(units: &[u16]) -> (String, bool) {
+    let mut lone = false;
+    for c in char::decode_utf16(units.iter().copied()) {
+        match c {
+            Err(_) => lone = true,
+            Ok(c) if c as u32 >= SURROGATE_STAND_IN => {
+                return (String::from_utf16_lossy(units), false);
+            }
+            Ok(_) => {}
+        }
+    }
+    if !lone {
+        return (String::from_utf16_lossy(units), false);
+    }
+    let mut out = String::with_capacity(units.len() + 8);
+    for c in char::decode_utf16(units.iter().copied()) {
+        out.push(c.unwrap_or_else(|e| {
+            let cp = SURROGATE_STAND_IN + (e.unpaired_surrogate() as u32 - 0xD800);
+            char::from_u32(cp).expect("stand-ins are valid code points")
+        }));
+    }
+    (out, true)
+}
+
+/// The inverse of [`source_from_units`] on the code units of a string
+/// value read from such a source text.
+pub fn restore_lone_surrogates(units: &[u16]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(units.len());
+    let mut i = 0;
+    while i < units.len() {
+        let u = units[i];
+        if (0xDBFE..=0xDBFF).contains(&u)
+            && let Some(&low) = units.get(i + 1)
+            && (0xDC00..=0xDFFF).contains(&low)
+        {
+            let cp = 0x1_0000 + ((u as u32 - 0xD800) << 10) + (low as u32 - 0xDC00);
+            out.push((cp - SURROGATE_STAND_IN + 0xD800) as u16);
+            i += 2;
+            continue;
+        }
+        out.push(u);
+        i += 1;
+    }
+    out
+}
+
 impl Heap {
     /// A new flat string with a copy of `units`.
     pub fn alloc_string(&mut self, units: &[u16]) -> JsString {

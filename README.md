@@ -18,102 +18,74 @@ El contrato técnico está en [`vault/CONTRACT.md`](vault/CONTRACT.md) y las fue
 | K2 | Motor JavaScript `vjs` medido con test262 | Cerrada |
 | K3 | Red, TLS, documento, DOM, bucle de eventos y WebDriver | Cerrada |
 | K4 | CSS, layout, texto, pintado y ventana | Cerrada |
-| K5 | Conformidad y pisos de éxito | Pendiente |
+| K5 | Conformidad y pisos de éxito | En cierre |
 
 ## Resultados
 
-Los pisos de éxito son `R(total) ≥ R_servo(total)` en web-platform-tests, ningún directorio del alcance en cero, y `P ≥ P_boa` en test262. Desde K3 se cumple el piso de test262, y desde K4 ningún directorio del alcance está en cero. El piso de web-platform-tests todavía no se cumple: `R(total)` = **0.9410**, contra `R_servo(total)` = **0.9869**.
+Cifras de `bench/results/ratio.json` (salida de `bench/ratio.py`, escrita el 2026-11-28), medidas en esta PC con estas revisiones fijadas (`bench/pins.json`):
 
-Medición de `vjs` en esta PC, con test262 `9ae074624e2d`, el mismo corredor, las mismas 17 features excluidas y los mismos 92 012 escenarios que Boa (`bench/results/test262/vjs/b57e0ba2479a5a38.json` y `bench/results/ratio.json`). El binario de `vjs` de K4 es el mismo de K3:
+- web-platform-tests `77787fe5fe2339a45c740638c5a65345911e80bf`, con el arnés oficial `./wpt run`;
+- test262 `9ae074624e2de0ac79e5e29945d2523c69f8582f`, con el mismo corredor (`bench/test262.py`) para todos los motores;
+- Firefox 159.0.1 con geckodriver 0.37.1, Chromium y chromedriver 156.0.8078.79, Servo 0.8.0 y Boa 0.22.0;
+- vidrio con el binario `96580b5999f3f306` (reportes `bench/results/wpt/vidrio/96580b5999f3f306-77787fe5fe23/`, de K4) y `vjs` con el binario `b57e0ba2479a5a38` (`bench/results/test262/vjs/b57e0ba2479a5a38.json`, de K3).
 
-| Área | `vjs` (K3 y K4) | `vjs` (K2) | Boa 0.22.0 |
-| --- | ---: | ---: | ---: |
-| `test/language` | 43 776 / 43 802 | 43 738 / 43 802 | 43 437 / 43 802 |
-| `test/built-ins` | 46 863 / 46 885 | 46 698 / 46 885 | 45 861 / 46 885 |
-| `test/annexB` | 1 317 / 1 325 | 1 317 / 1 325 | 1 300 / 1 325 |
-| **Total** | **91 956 / 92 012** | **91 753 / 92 012** | **90 598 / 92 012** |
-| `P` | **0.9994** | **0.9972** | **0.9846** |
+Los cambios de K5 posteriores a esos binarios todavía no están en estas cifras.
 
-Ningún escenario que pasaba en K2 falla en K3, y ninguno falla por tiempo límite. Los binarios `vidrio` y `vjs` solo enlazan bibliotecas permitidas.
+| Piso | Valor | Referencia | ¿Se cumple? |
+| --- | ---: | ---: | --- |
+| `R(total) ≥ R_servo(total)` | `R(total)` = **0.9410** contra Firefox (0.9329 contra Chromium) | `R_servo(total)` = **0.9869** | No |
+| `P ≥ P_boa` | `P` = **0.9994** | `P_boa` = **0.9846** | Sí |
+| Ningún `R(D) = 0` | El más bajo es 0.2241 (`css/css-flexbox`) | — | Sí |
 
-Medición de `vidrio` en K4, en esta PC, con web-platform-tests `77787fe5fe23` y el arnés oficial `./wpt run`, en los 26 directorios del alcance (`bench/results/wpt/vidrio/96580b5999f3f306-77787fe5fe23/` y `bench/results/ratio.json`):
+Unidades PASS (§5.3 del contrato) y `R(D)` por directorio:
 
-| Directorio | vidrio | Firefox | `R(D)` vs Firefox | `R(D)` vs Chromium | Pico de `memory.peak` |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `html/syntax/parsing` | 7 413 | 7 867 | 0.9423 | 0.9121 | 1 411 297 280 B |
-| `html/syntax/serializing-html-fragments` | 370 | 352 | 1.0511 | 0.9840 | 993 091 584 B |
-| `dom` | 51 504 | 65 255 | 0.7893 | 0.7782 | 2 067 709 952 B |
-| `encoding` | 1 139 398 | 1 152 129 | 0.9890 | 0.9890 | 5 465 169 920 B |
-| `url` | 7 922 | 11 021 | 0.7188 | 0.6804 | 1 786 118 144 B |
-| `html/semantics/scripting-1` | 1 448 | 3 950 | 0.3666 | 0.3266 | 1 078 484 992 B |
-| `html/webappapis` | 1 980 | 3 371 | 0.5874 | 0.5521 | 1 549 623 296 B |
-| `css/css-syntax` | 284 | 347 | 0.8184 | 0.6455 | 888 569 856 B |
-| `css/css-values` | 4 197 | 6 150 | 0.6824 | 0.4149 | 1 065 549 824 B |
-| `css/css-variables` | 513 | 686 | 0.7478 | 0.7360 | 957 181 952 B |
-| `css/selectors` | 2 511 | 6 188 | 0.4058 | 0.4443 | 930 193 408 B |
-| `css/css-cascade` | 1 149 | 1 693 | 0.6787 | 0.6376 | 1 028 882 432 B |
-| `css/cssom` | 2 989 | 4 377 | 0.6829 | 0.6865 | 1 962 110 976 B |
-| `css/cssom-view` | 1 279 | 2 306 | 0.5546 | 0.5114 | 1 868 726 272 B |
-| `css/CSS2` | 6 827 | 8 534 | 0.8000 | 0.7810 | 1 050 943 488 B |
-| `css/css-display` | 475 | 570 | 0.8333 | 0.7230 | 979 447 808 B |
-| `css/css-box` | 290 | 917 | 0.3162 | 0.2866 | 993 857 536 B |
-| `css/css-sizing` | 1 809 | 5 636 | 0.3210 | 0.2663 | 939 671 552 B |
-| `css/css-position` | 603 | 1 626 | 0.3708 | 0.3335 | 1 032 949 760 B |
-| `css/css-flexbox` | 1 260 | 5 623 | 0.2241 | 0.2165 | 1 089 413 120 B |
-| `css/css-grid` | 4 375 | 15 268 | 0.2865 | 0.2540 | 1 199 681 536 B |
-| `css/css-tables` | 330 | 1 028 | 0.3210 | 0.2954 | 1 030 107 136 B |
-| `css/css-text` | 3 270 | 5 366 | 0.6094 | 0.4943 | 1 085 452 288 B |
-| `css/css-fonts` | 3 575 | 8 618 | 0.4148 | 0.4080 | 1 059 569 664 B |
-| `css/css-backgrounds` | 2 597 | 6 637 | 0.3913 | 0.3870 | 1 012 629 504 B |
-| `css/css-color` | 10 109 | 11 906 | 0.8491 | 0.8629 | 1 103 781 888 B |
-| **Total** | **1 258 477** | **1 337 421** | **0.9410** | **0.9329** | |
+| Directorio | vidrio | Firefox | Chromium | `R(D)` vs Firefox | `R(D)` vs Chromium | `R_servo(D)` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `html/syntax/parsing` | 7 413 | 7 867 | 8 127 | 0.9423 | 0.9121 | 0.9978 |
+| `html/syntax/serializing-html-fragments` | 370 | 352 | 376 | 1.0511 | 0.9840 | 1.0312 |
+| `dom` | 51 504 | 65 255 | 66 186 | 0.7893 | 0.7782 | 0.9923 |
+| `encoding` | 1 139 398 | 1 152 129 | 1 152 093 | 0.9890 | 0.9890 | 0.9997 |
+| `url` | 7 922 | 11 021 | 11 643 | 0.7188 | 0.6804 | 1.0236 |
+| `html/semantics/scripting-1` | 1 448 | 3 950 | 4 434 | 0.3666 | 0.3266 | 0.8696 |
+| `html/webappapis` | 1 980 | 3 371 | 3 586 | 0.5874 | 0.5521 | 1.0237 |
+| `css/css-syntax` | 284 | 347 | 440 | 0.8184 | 0.6455 | 0.9654 |
+| `css/css-values` | 4 197 | 6 150 | 10 115 | 0.6824 | 0.4149 | 0.9553 |
+| `css/css-variables` | 513 | 686 | 697 | 0.7478 | 0.7360 | 0.9329 |
+| `css/selectors` | 2 511 | 6 188 | 5 651 | 0.4058 | 0.4443 | 0.7059 |
+| `css/css-cascade` | 1 149 | 1 693 | 1 802 | 0.6787 | 0.6376 | 0.6627 |
+| `css/cssom` | 2 989 | 4 377 | 4 354 | 0.6829 | 0.6865 | 0.8677 |
+| `css/cssom-view` | 1 279 | 2 306 | 2 501 | 0.5546 | 0.5114 | 0.6470 |
+| `css/CSS2` | 6 827 | 8 534 | 8 741 | 0.8000 | 0.7810 | 0.9578 |
+| `css/css-display` | 475 | 570 | 657 | 0.8333 | 0.7230 | 0.7877 |
+| `css/css-box` | 290 | 917 | 1 012 | 0.3162 | 0.2866 | 0.7383 |
+| `css/css-sizing` | 1 809 | 5 636 | 6 794 | 0.3210 | 0.2663 | 0.8437 |
+| `css/css-position` | 603 | 1 626 | 1 808 | 0.3708 | 0.3335 | 0.7983 |
+| `css/css-flexbox` | 1 260 | 5 623 | 5 819 | 0.2241 | 0.2165 | 0.7412 |
+| `css/css-grid` | 4 375 | 15 268 | 17 222 | 0.2865 | 0.2540 | 0.7323 |
+| `css/css-tables` | 330 | 1 028 | 1 117 | 0.3210 | 0.2954 | 0.9426 |
+| `css/css-text` | 3 270 | 5 366 | 6 615 | 0.6094 | 0.4943 | 0.8627 |
+| `css/css-fonts` | 3 575 | 8 618 | 8 763 | 0.4148 | 0.4080 | 0.7175 |
+| `css/css-backgrounds` | 2 597 | 6 637 | 6 711 | 0.3913 | 0.3870 | 0.7720 |
+| `css/css-color` | 10 109 | 11 906 | 11 715 | 0.8491 | 0.8629 | 0.9882 |
+| **Total** | **1 258 477** | **1 337 421** | **1 348 979** | **0.9410** | **0.9329** | **0.9869** |
 
-Ningún directorio queda con `R(D) = 0`. Cada corrida quedó bajo el límite de 10 GiB. Además:
+`R(total)` es un cociente de sumas y `encoding` pesa el 90.5 % de las unidades de vidrio, así que para los otros 25 directorios cuentan sus `R(D)`. En test262, `vjs` pasa 91 956 de 92 012 escenarios y Boa 90 598, con las mismas 17 features en propuesta excluidas para los dos:
 
-- **Reftests:** el ejecutor de reftests del arnés corre con vidrio. De los 14 147 reftests de CSS, 9 305 dan `PASS`. En `css/CSS2` dan `PASS` 5 180 de 6 243.
+| Área | `vjs` | Boa 0.22.0 |
+| --- | ---: | ---: |
+| `test/language` | 43 776 / 43 802 | 43 437 / 43 802 |
+| `test/built-ins` | 46 863 / 46 885 | 45 861 / 46 885 |
+| `test/annexB` | 1 317 / 1 325 | 1 300 / 1 325 |
+| **Total** | **91 956 / 92 012** | **90 598 / 92 012** |
+
+Además, en la medición de K4:
+
+- **Memoria:** cada corrida de directorio quedó bajo el límite de 10 GiB de `memory.peak`; el pico de vidrio fue 5 465 169 920 B (`encoding`) y el de las referencias 8 883 073 024 B (Chromium, `css/css-grid`).
+- **Reftests:** de los 14 147 reftests de CSS, 9 305 dan `PASS`.
 - **Primer cuadro:** bajo Xvfb, el primer cuadro de `tests/first-frame/page.html` en la ventana X11 de vidrio coincide al píxel con `tests/first-frame/expected.png`.
-- **HTTPS:** las pruebas `https` cargan por el TLS 1.3 propio de vidrio. En los directorios de documento, 13 de 25 terminan en `OK` o `PASS`.
+- **HTTPS:** las pruebas `https` cargan por el TLS 1.3 propio; en los directorios de documento, 13 de 25 terminan en `OK` o `PASS`.
 - **Crashtests:** dan `PASS` 60 de 67 en los directorios de documento y 323 de 332 en CSS.
-- **`third_party/test262` de WPT:** vidrio pasa 49 714 subtests de 53 794 pruebas, con un pico de 3 201 298 432 B.
-
-Medición de referencia de K1, en esta PC, con web-platform-tests `77787fe5fe23` y test262 `9ae074624e2d` (salida de `bench/ratio.py` en `bench/results/ratio.json`):
-
-- **Piso de web-platform-tests:** `R_servo(total)` = **0.9869** (Servo 0.8.0 contra Firefox 159.0.1).
-- **Piso de test262:** `P_boa` = **0.9846**. Boa 0.22.0 pasa 90 598 de 92 012 escenarios, excluidas las 17 features en propuesta.
-
-Unidades PASS por directorio y `R_servo(D)`:
-
-| Directorio | Firefox | Chromium | Servo | `R_servo(D)` |
-| --- | ---: | ---: | ---: | ---: |
-| `html/syntax/parsing` | 7867 | 8127 | 7850 | 0.9978 |
-| `html/syntax/serializing-html-fragments` | 352 | 376 | 363 | 1.0312 |
-| `dom` | 65255 | 66186 | 64752 | 0.9923 |
-| `encoding` | 1152129 | 1152093 | 1151832 | 0.9997 |
-| `url` | 11021 | 11643 | 11281 | 1.0236 |
-| `html/semantics/scripting-1` | 3950 | 4434 | 3435 | 0.8696 |
-| `html/webappapis` | 3371 | 3586 | 3451 | 1.0237 |
-| `css/css-syntax` | 347 | 440 | 335 | 0.9654 |
-| `css/css-values` | 6150 | 10115 | 5875 | 0.9553 |
-| `css/css-variables` | 686 | 697 | 640 | 0.9329 |
-| `css/selectors` | 6188 | 5651 | 4368 | 0.7059 |
-| `css/css-cascade` | 1693 | 1802 | 1122 | 0.6627 |
-| `css/cssom` | 4377 | 4354 | 3798 | 0.8677 |
-| `css/cssom-view` | 2306 | 2501 | 1492 | 0.6470 |
-| `css/CSS2` | 8534 | 8741 | 8174 | 0.9578 |
-| `css/css-display` | 570 | 657 | 449 | 0.7877 |
-| `css/css-box` | 917 | 1012 | 677 | 0.7383 |
-| `css/css-sizing` | 5636 | 6794 | 4755 | 0.8437 |
-| `css/css-position` | 1626 | 1808 | 1298 | 0.7983 |
-| `css/css-flexbox` | 5623 | 5819 | 4168 | 0.7412 |
-| `css/css-grid` | 15268 | 17222 | 11180 | 0.7323 |
-| `css/css-tables` | 1028 | 1117 | 969 | 0.9426 |
-| `css/css-text` | 5366 | 6615 | 4629 | 0.8627 |
-| `css/css-fonts` | 8618 | 8763 | 6183 | 0.7175 |
-| `css/css-backgrounds` | 6637 | 6711 | 5124 | 0.7720 |
-| `css/css-color` | 11906 | 11715 | 11765 | 0.9882 |
-| **Total** | **1337421** | **1348979** | **1319965** | **0.9869** |
-
-Cada corrida de directorio quedó bajo el límite de memoria de 10 GiB. Los picos más altos de `memory.peak` fueron 8 883 073 024 B en Chromium (`css/css-grid`), 4 100 489 216 B en Firefox (`encoding`) y 3 447 492 608 B en Servo (`encoding`).
+- **Dependencias:** los binarios `vidrio` y `vjs` solo enlazan bibliotecas permitidas.
 
 ## Uso
 

@@ -2,7 +2,31 @@
 
 Cambios y decisiones de vidrio por versión, en términos del producto.
 
-## [Sin publicar]
+## [0.1.0] — 2026-11-29
+
+Primera versión de vidrio: un motor de navegador completo, escrito desde cero, para Arch Linux x86_64 con X11. Solo depende del kernel, glibc, libxcb y libxcb-shm.
+
+### Qué hace
+
+- **Navegador `vidrio`:** `vidrio URL` abre una ventana X11 de 800×600 y pinta la página; responde a clics, teclado, rueda y cambios de tamaño. Con `--headless` no abre ventana, y con `--webdriver=PUERTO` expone un servidor WebDriver con el que corre el arnés oficial de web-platform-tests.
+- **Red:** carga `http:`, `https:`, `file:`, `data:` y `blob:` con HTTP/1.1, TLS 1.3, validación X.509, gzip, deflate y Brotli propios; `fetch`, `XMLHttpRequest` y cookies.
+- **Documento:** decodifica las codificaciones de WHATWG Encoding, analiza URL con IDNA, construye el DOM con el parser HTML del estándar, serializa fragmentos y corre el bucle de eventos de HTML con scripts clásicos y módulos, temporizadores, microtareas, `postMessage`, historial e iframes.
+- **CSS:** sintaxis, valores y unidades, propiedades personalizadas, selectores, cascada con capas y ámbitos, CSSOM y CSSOM View, y fuentes web (TrueType, CFF, WOFF y WOFF2) con la API CSS Font Loading.
+- **Layout y pintado:** bloque e inline con flotantes, posicionado, flex, grid con subgrid y tablas; texto con shaping, kerning, cortes de línea y bidi; fondos, bordes, sombras, imágenes PNG, GIF y JPEG, rasterizado propio con antialiasing y capturas PNG.
+- **Motor JavaScript `vjs`:** parser con errores tempranos, compilador a bytecode, intérprete, recolector mark-sweep compartido con el DOM, módulos, llamadas de cola en funciones estrictas, RegExp propio y los built-ins de ECMAScript, incluido Temporal con las zonas horarias de la PC. El shell `vjs` ejecuta scripts y módulos e instala `$262` para test262.
+
+### Medido
+
+En esta PC, con web-platform-tests `77787fe5fe23`, test262 `9ae074624e2d`, Firefox 159.0.1, Chromium 156.0.8078.79, Servo 0.8.0 y Boa 0.22.0 (`bench/results/ratio.json`; binarios de K4 para vidrio y de K3 para `vjs`):
+
+- **test262:** `vjs` pasa 91 956 de 92 012 escenarios (`P` = 0.9994), por encima de Boa (`P_boa` = 0.9846).
+- **web-platform-tests:** `R(total)` = 0.9410 contra Firefox y 0.9329 contra Chromium en los 26 directorios del alcance, por debajo del piso `R_servo(total)` = 0.9869. Ningún directorio queda en cero; el `R(D)` más bajo es 0.2241, en `css/css-flexbox`.
+
+### Corregido en K5
+
+- **vjs:** `Temporal.PlainYearMonth.prototype.add` y `subtract` parten del primer día del mes y rechazan con `RangeError` las semanas, los días y las unidades de tiempo; el texto de `eval` conserva los sustitutos UTF-16 sueltos en cadenas, plantillas y expresiones regulares.
+
+## Historia de 0.1.0 por fase
 
 ### K4 — CSS, layout, texto, pintado y ventana
 

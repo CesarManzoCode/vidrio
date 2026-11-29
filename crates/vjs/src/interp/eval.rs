@@ -80,7 +80,8 @@ pub(crate) fn prepare_eval(
     let Value::String(s) = x else {
         return Ok(Err(x));
     };
-    let source = agent.heap.string_to_rust(s);
+    let units = agent.heap.string_units(s).to_vec();
+    let (source, lone_surrogates) = crate::string::source_from_units(&units);
     let realm = agent.current_realm();
     let (env, site) = match direct {
         Some((env, site)) => (env, site.clone()),
@@ -101,7 +102,13 @@ pub(crate) fn prepare_eval(
         Ok(p) => p,
         Err(e) => return throw_syntax_error(agent, &e),
     };
-    let code = compile_eval(agent, &program, Rc::from(source.as_str()), site);
+    let code = compile_eval(
+        agent,
+        &program,
+        Rc::from(source.as_str()),
+        site,
+        lone_surrogates,
+    );
     let mut frame = Frame::new(code, env, realm, FrameKind::Eval);
     // The eval context's ScriptOrModule is that of the running context.
     frame.script_or_module = agent.active_script_or_module();

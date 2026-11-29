@@ -268,12 +268,10 @@ fn plain_year_month_border_days() {
         same(new Temporal.PlainYearMonth(2023, 2).daysInMonth, 28, "common February");
         same(feb.toPlainDate({ day: 31 }).toString(), "2024-02-29", "toPlainDate constrains");
         same(feb.toString({ calendarName: "always" }), "2024-02-01[u-ca=iso8601]", "reference day");
-        // Days are added from the first day, and subtracted from the last.
+        // Only years and months are added; lower units throw.
         const jan = Temporal.PlainYearMonth.from("2020-01");
-        same(jan.add({ days: 30 }).toString(), "2020-01", "30 days from January 1");
-        same(jan.add({ days: 31 }).toString(), "2020-02", "31 days from January 1");
-        same(jan.subtract({ days: 30 }).toString(), "2020-01", "30 days before January 31");
-        same(jan.subtract({ days: 31 }).toString(), "2019-12", "31 days before January 31");
+        throws(RangeError, () => jan.add({ days: 31 }), "days are not added");
+        same(jan.subtract({ months: 1 }).toString(), "2019-12", "one month before January");
         same(Temporal.PlainYearMonth.from("2019-01").until("2020-03").toString(), "P1Y2M", "until");
         same(Temporal.PlainYearMonth.from("2019-01").until("2020-03", { largestUnit: "months" }).toString(),
              "P14M", "until in months");

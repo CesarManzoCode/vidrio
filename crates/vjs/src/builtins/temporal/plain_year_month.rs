@@ -153,24 +153,23 @@ fn add_duration(agent: &mut Agent, call: &NativeCall<'_>, subtract: bool) -> JsR
     }
     let options = get_options_object(agent, call.arg(1))?;
     let overflow = overflow_option(agent, options)?;
-    let sign = d.sign();
     let mut fields = year_month_fields(ym);
     fields.day = Some(1.0);
-    let first = date_from_fields(agent, &fields, Overflow::Constrain)?;
-    let start = if sign < 0 {
-        // Subtracting starts from the last day of the month.
-        let one_month = DateDuration {
-            months: 1,
-            ..DateDuration::default()
-        };
-        let next = tr(
-            agent,
-            calendar_date_add(first, one_month, Overflow::Constrain),
-        )?;
-        IsoDate::balance(next.year, next.month, next.day - 1)
-    } else {
-        first
-    };
+    let start = date_from_fields(agent, &fields, Overflow::Constrain)?;
+    // Only years and months move a year-month.
+    let lower = [
+        d.weeks,
+        d.days,
+        d.hours,
+        d.minutes,
+        d.seconds,
+        d.milliseconds,
+        d.microseconds,
+        d.nanoseconds,
+    ];
+    if lower.iter().any(|&v| v != 0.0) {
+        return agent.range_error("a year-month only adds years and months");
+    }
     let to_add = tr(agent, d.to_date_duration_without_time())?;
     let added = tr(agent, calendar_date_add(start, to_add, overflow))?;
     let result = year_month_from_fields(agent, &year_month_fields(added), overflow)?;

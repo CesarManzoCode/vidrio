@@ -280,6 +280,9 @@ pub struct Compiler<'a> {
     pub(crate) agent: &'a mut Agent,
     pub(crate) source: Rc<str>,
     pub(crate) fns: Vec<FnState>,
+    /// The source holds stand-ins for lone surrogates
+    /// ([`crate::string::source_from_units`]).
+    pub(crate) lone_surrogates: bool,
 }
 
 impl<'a> Compiler<'a> {
@@ -288,6 +291,7 @@ impl<'a> Compiler<'a> {
             agent,
             source,
             fns: Vec::new(),
+            lone_surrogates: false,
         }
     }
 
@@ -393,7 +397,12 @@ impl<'a> Compiler<'a> {
         if let Some(&i) = self.fr().string_consts.get(units) {
             return i;
         }
-        let s = self.agent.heap.alloc_string(units);
+        let s = if self.lone_surrogates {
+            let restored = crate::string::restore_lone_surrogates(units);
+            self.agent.heap.alloc_string(&restored)
+        } else {
+            self.agent.heap.alloc_string(units)
+        };
         let fs = self.fs();
         fs.consts.push(Value::String(s));
         let i = (fs.consts.len() - 1) as u32;
@@ -977,8 +986,10 @@ pub fn compile_eval(
     program: &Program,
     source: Rc<str>,
     site: EvalSite,
+    lone_surrogates: bool,
 ) -> Rc<Code> {
     let mut c = Compiler::new(agent, source);
+    c.lone_surrogates = lone_surrogates;
     let mut fs = FnState::new(CodeKind::Eval, FnInfo::default(), program.strict);
     fs.completion = true;
     fs.eval_sites.push(site);
