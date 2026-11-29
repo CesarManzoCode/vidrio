@@ -264,6 +264,8 @@ partial interface CSSStyleProperties {
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString font-stretch;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString fontStyle;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString font-style;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString fontSynthesisPosition;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString font-synthesis-position;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString fontSynthesisSmallCaps;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString font-synthesis-small-caps;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString fontSynthesisStyle;
@@ -315,6 +317,8 @@ partial interface CSSStyleProperties {
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString height;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString hyphenateCharacter;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString hyphenate-character;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString hyphenateLimitChars;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString hyphenate-limit-chars;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString hyphens;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString imageOrientation;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString image-orientation;
@@ -589,6 +593,8 @@ partial interface CSSStyleProperties {
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString text-align-last;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString textAnchor;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString text-anchor;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString textAutospace;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString text-autospace;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString textCombineUpright;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString text-combine-upright;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString textDecorationColor;
@@ -803,4 +809,21 @@ partial interface CSSStyleProperties {
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString grid-column;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString gridArea;
   [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString grid-area;
+  // Legacy name aliases (CSS Cascade 5).
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString wordWrap;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString word-wrap;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString gridGap;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString grid-gap;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString gridRowGap;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString grid-row-gap;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString gridColumnGap;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString grid-column-gap;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString pageBreakAfter;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString page-break-after;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString pageBreakBefore;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString page-break-before;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString pageBreakInside;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString page-break-inside;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString fontWidth;
+  [CEReactions] attribute [LegacyNullToEmptyString] CSSOMString font-width;
 };

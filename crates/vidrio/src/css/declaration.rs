@@ -113,9 +113,12 @@ fn trim_whitespace(mut v: &[Token]) -> &[Token] {
 /// True if `value` is acceptable as the value of property `name`: no bad
 /// tokens, balanced blocks, no top-level semicolon and, unless `name` is
 /// custom, not empty, without `!` and with a CSS-wide keyword only alone
-/// (CSSOM's "parse a CSS value" without the property grammar).
+/// (CSSOM's "parse a CSS value" without the property grammar). Family
+/// names of `font-family` and `font` may contain CSS-wide keywords in a
+/// sequence of identifiers; their grammar decides.
 pub fn valid_value(name: &str, value: &[Token]) -> bool {
     let custom = is_custom_property(name);
+    let family = matches!(name, "font" | "font-family");
     if !custom && value.is_empty() {
         return false;
     }
@@ -136,7 +139,7 @@ pub fn valid_value(name: &str, value: &[Token]) -> bool {
             Token::Semicolon if stack.is_empty() => return false,
             Token::Delim('!') if !custom => return false,
             Token::Ident(k)
-                if !custom && stack.is_empty() && properties::is_css_wide_keyword(k) =>
+                if !custom && !family && stack.is_empty() && properties::is_css_wide_keyword(k) =>
             {
                 if value.len() != 1 {
                     return false;
@@ -372,12 +375,16 @@ fn expand(sh: &Shorthand, tokens: &[Token]) -> Option<Vec<Vec<Token>>> {
     let comps = components(tokens);
     let initial = |i: usize| tokenize(sh.longhands[i].1);
     let n = sh.longhands.len();
-    if comps
-        .iter()
-        .any(|c| matches!(c, [Token::Ident(k)] if properties::is_css_wide_keyword(k)))
-    {
-        // A CSS-wide keyword alone sets every longhand to it.
-        return (comps.len() == 1).then(|| vec![comps[0].to_vec(); n]);
+    let wide = |c: &&[Token]| matches!(c, [Token::Ident(k)] if properties::is_css_wide_keyword(k));
+    if let [c] = comps[..] {
+        if wide(&c) {
+            // A CSS-wide keyword alone sets every longhand to it.
+            return Some(vec![c.to_vec(); n]);
+        }
+    }
+    // Family names of `font` may contain CSS-wide keywords.
+    if sh.kind != Kind::Font && comps.iter().any(wide) {
+        return None;
     }
     match sh.kind {
         Kind::Box => {
@@ -701,7 +708,136 @@ fn expand(sh: &Shorthand, tokens: &[Token]) -> Option<Vec<Vec<Token>>> {
                 _ => None,
             }
         }
+        Kind::WhiteSpace | Kind::TextWrap => {
+            if sh.kind == Kind::WhiteSpace {
+                if let [c] = comps[..] {
+                    let pair = match ident_of(c).map(str::to_ascii_lowercase).as_deref() {
+                        Some("normal") => Some(("collapse", "wrap")),
+                        Some("pre") => Some(("preserve", "nowrap")),
+                        Some("pre-wrap") => Some(("preserve", "wrap")),
+                        Some("pre-line") => Some(("preserve-breaks", "wrap")),
+                        _ => None,
+                    };
+                    if let Some((collapse, mode)) = pair {
+                        return Some(vec![tokenize(collapse), tokenize(mode)]);
+                    }
+                }
+            }
+            // Each longhand at most once, in any order.
+            let mut out: Vec<Option<Vec<Token>>> = vec![None; n];
+            for c in &comps {
+                let i = (0..n).find(|&i| {
+                    matches!(grammar::parse_property(sh.longhands[i].0, c), Some(Some(_)))
+                })?;
+                if out[i].is_some() {
+                    return None;
+                }
+                out[i] = Some(c.to_vec());
+            }
+            Some(
+                out.into_iter()
+                    .enumerate()
+                    .map(|(i, v)| v.unwrap_or_else(|| initial(i)))
+                    .collect(),
+            )
+        }
+        Kind::Font => {
+            let set = super::cascade::font_longhands(tokens)?;
+            Some(
+                sh.longhands
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (l, _))| {
+                        set.iter()
+                            .find(|(name, _)| name == l)
+                            .map_or_else(|| initial(i), |(_, v)| v.clone())
+                    })
+                    .collect(),
+            )
+        }
+        Kind::FontVariant => {
+            if let [c] = comps[..] {
+                if is_ident_in(c, &["normal"]) {
+                    return Some((0..n).map(initial).collect());
+                }
+                if is_ident_in(c, &["none"]) {
+                    let mut out: Vec<Vec<Token>> = (0..n).map(initial).collect();
+                    out[0] = c.to_vec();
+                    return Some(out);
+                }
+            }
+            // Each value goes to the longhand whose grammar takes it; the
+            // values of one longhand together must match its grammar.
+            let takes =
+                |l: &str, c: &[Token]| matches!(grammar::parse_property(l, c), Some(Some(_)));
+            let mut groups: Vec<Vec<&[Token]>> = vec![Vec::new(); n];
+            for c in &comps {
+                if is_ident_in(c, &["normal", "none"]) {
+                    return None;
+                }
+                let i = (0..n).find(|&i| takes(sh.longhands[i].0, *c))?;
+                groups[i].push(*c);
+            }
+            let mut out = Vec::with_capacity(n);
+            for (i, group) in groups.iter().enumerate() {
+                if group.is_empty() {
+                    out.push(initial(i));
+                    continue;
+                }
+                let value = join(group);
+                if !takes(sh.longhands[i].0, &value) {
+                    return None;
+                }
+                out.push(value);
+            }
+            Some(out)
+        }
+        Kind::FontSynthesis => {
+            // Longhands: weight, style, small-caps, position.
+            if let [c] = comps[..] {
+                if is_ident_in(c, &["none"]) {
+                    return Some(vec![tokenize("none"); n]);
+                }
+            }
+            let mut out: Vec<Option<&str>> = vec![None; n];
+            for c in &comps {
+                let (i, value) = match ident_of(c).map(str::to_ascii_lowercase).as_deref() {
+                    Some("weight") => (0, "auto"),
+                    Some("style") => (1, "auto"),
+                    Some("oblique-only") => (1, "oblique-only"),
+                    Some("small-caps") => (2, "auto"),
+                    Some("position") => (3, "auto"),
+                    _ => return None,
+                };
+                if out[i].is_some() {
+                    return None;
+                }
+                out[i] = Some(value);
+            }
+            Some(out.iter().map(|v| tokenize(v.unwrap_or("none"))).collect())
+        }
     }
+}
+
+/// The `font-stretch` keyword `font` can write for a `font-stretch`
+/// value (CSS Fonts 4 §2.8: only the CSS 3 keywords), if any.
+fn font_stretch_keyword(value: &str) -> Option<&'static str> {
+    const KEYWORDS: &[(&str, &str)] = &[
+        ("ultra-condensed", "50%"),
+        ("extra-condensed", "62.5%"),
+        ("condensed", "75%"),
+        ("semi-condensed", "87.5%"),
+        ("normal", "100%"),
+        ("semi-expanded", "112.5%"),
+        ("expanded", "125%"),
+        ("extra-expanded", "150%"),
+        ("ultra-expanded", "200%"),
+    ];
+    let value = value.to_ascii_lowercase();
+    KEYWORDS
+        .iter()
+        .find(|(k, p)| *k == value || *p == value)
+        .map(|(k, _)| *k)
 }
 
 fn is_block(c: &[Token]) -> bool {
@@ -1043,6 +1179,99 @@ fn serialize_shorthand(sh: &Shorthand, values: &[String]) -> String {
         }
         Kind::GridTemplate => serialize_grid_template(values),
         Kind::Grid => serialize_grid(values),
+        Kind::WhiteSpace => {
+            let collapse = values[0].to_ascii_lowercase();
+            let mode = values[1].to_ascii_lowercase();
+            match (collapse.as_str(), mode.as_str()) {
+                ("preserve", "nowrap") => "pre".to_string(),
+                ("preserve", "wrap") => "pre-wrap".to_string(),
+                ("preserve-breaks", "wrap") => "pre-line".to_string(),
+                ("collapse", "wrap") => "normal".to_string(),
+                _ => omit_initial(&[0, 1], 0),
+            }
+        }
+        Kind::TextWrap => omit_initial(&[0, 1], 0),
+        Kind::Font => {
+            // Longhands: style, variant-caps, weight, stretch, size,
+            // line-height, family, then the ones `font` only resets.
+            if (7..values.len()).any(|i| !is_initial(i)) {
+                return String::new();
+            }
+            let normal = |v: &str| v.eq_ignore_ascii_case("normal");
+            let caps = &values[1];
+            if !normal(caps) && !caps.eq_ignore_ascii_case("small-caps") {
+                return String::new();
+            }
+            let Some(stretch) = font_stretch_keyword(&values[3]) else {
+                return String::new();
+            };
+            let mut parts: Vec<&str> = Vec::new();
+            for v in [&values[0], caps] {
+                if !normal(v) {
+                    parts.push(v);
+                }
+            }
+            if !normal(&values[2]) && values[2] != "400" {
+                parts.push(&values[2]);
+            }
+            if stretch != "normal" {
+                parts.push(stretch);
+            }
+            let size = if normal(&values[5]) {
+                values[4].clone()
+            } else {
+                format!("{} / {}", values[4], values[5])
+            };
+            parts.push(&size);
+            parts.push(&values[6]);
+            parts.join(" ")
+        }
+        Kind::FontVariant => {
+            // Longhands: ligatures, caps, alternates, numeric,
+            // east-asian, position, emoji.
+            let normal = |v: &String| v.eq_ignore_ascii_case("normal");
+            if values[0].eq_ignore_ascii_case("none") {
+                return if values[1..].iter().all(normal) {
+                    values[0].clone()
+                } else {
+                    String::new()
+                };
+            }
+            let parts: Vec<&str> = values
+                .iter()
+                .filter(|v| !normal(v))
+                .map(String::as_str)
+                .collect();
+            if parts.is_empty() {
+                "normal".to_string()
+            } else {
+                parts.join(" ")
+            }
+        }
+        Kind::FontSynthesis => {
+            // Longhands: weight, style, small-caps, position.
+            let auto = |i: usize| values[i].eq_ignore_ascii_case("auto");
+            let mut parts = Vec::new();
+            if auto(0) {
+                parts.push("weight");
+            }
+            if auto(1) {
+                parts.push("style");
+            } else if values[1].eq_ignore_ascii_case("oblique-only") {
+                parts.push("oblique-only");
+            }
+            if auto(2) {
+                parts.push("small-caps");
+            }
+            if auto(3) {
+                parts.push("position");
+            }
+            if parts.is_empty() {
+                "none".to_string()
+            } else {
+                parts.join(" ")
+            }
+        }
     }
 }
 
@@ -1791,5 +2020,117 @@ mod tests {
         assert_eq!(b.property_value("grid"), "");
         let b = DeclarationBlock::parse("grid: auto-flow / 1px; grid-template-rows: 2px");
         assert_eq!(b.property_value("grid"), "2px / 1px");
+    }
+
+    #[test]
+    fn white_space_and_text_wrap_expand_and_serialize() {
+        let w = |v: &str| DeclarationBlock::parse(&format!("white-space: {v}"));
+        assert_eq!(w("pre").property_value("text-wrap-mode"), "nowrap");
+        assert_eq!(w("wrap preserve").property_value("white-space"), "pre-wrap");
+        assert_eq!(w("collapse").property_value("white-space"), "normal");
+        assert_eq!(w("nowrap collapse").property_value("white-space"), "nowrap");
+        assert_eq!(
+            w("nowrap preserve-breaks").property_value("white-space"),
+            "preserve-breaks nowrap"
+        );
+        for invalid in ["normal pre", "balance", "wrap nowrap"] {
+            assert!(w(invalid).is_empty(), "{invalid}");
+        }
+        let t = |v: &str| DeclarationBlock::parse(&format!("text-wrap: {v}"));
+        assert_eq!(t("auto").property_value("text-wrap"), "wrap");
+        assert_eq!(
+            t("balance nowrap").property_value("text-wrap"),
+            "nowrap balance"
+        );
+        assert_eq!(t("wrap stable").property_value("text-wrap"), "stable");
+        for invalid in ["none", "pretty balance", "5px"] {
+            assert!(t(invalid).is_empty(), "{invalid}");
+        }
+        // `white-space` leaves `text-wrap-style` alone.
+        let b = DeclarationBlock::parse("text-wrap: balance; white-space: pre");
+        assert_eq!(b.property_value("text-wrap-style"), "balance");
+        assert_eq!(b.property_value("white-space"), "pre");
+    }
+
+    #[test]
+    fn font_shorthand_expands_validates_and_serializes() {
+        let f = |v: &str| DeclarationBlock::parse(&format!("font: {v}"));
+        let b = f("normal normal bold oblique 10px/normal Menu");
+        assert_eq!(b.property_value("font-weight"), "bold");
+        assert_eq!(b.property_value("font-style"), "oblique");
+        assert_eq!(b.property_value("font-kerning"), "auto");
+        assert_eq!(b.property_value("font"), "oblique bold 10px Menu");
+        assert_eq!(
+            f("small-caps condensed 20%/1.2 x initial").property_value("font"),
+            "small-caps condensed 20% / 1.2 x initial"
+        );
+        // A system font sets the longhands to the system values.
+        assert_eq!(f("caption").property_value("font"), "medium sans-serif");
+        for invalid in [
+            "16px 0x",
+            "16px x, default",
+            "16px initial",
+            "menu icon",
+            "bold bolder 1px x",
+            "petite-caps 1px x",
+            "italic small-caps lighter condensed smaller",
+        ] {
+            assert!(f(invalid).is_empty(), "{invalid}");
+        }
+        // Longhands `font` cannot write prevent the shorthand.
+        let mut b = f("16px serif");
+        b.set_property("font-stretch", "75%", "");
+        assert_eq!(b.property_value("font"), "condensed 16px serif");
+        b.set_property("font-stretch", "101%", "");
+        assert_eq!(b.property_value("font"), "");
+        let mut b = f("16px serif");
+        b.set_property("font-kerning", "normal", "");
+        assert_eq!(b.property_value("font"), "");
+        let mut b = f("16px serif");
+        b.set_property("font-variant", "all-small-caps", "");
+        assert_eq!(b.property_value("font"), "");
+        // `font` leaves `font-palette` alone.
+        let b = DeclarationBlock::parse("font-palette: dark; font: 1px x");
+        assert_eq!(b.property_value("font-palette"), "dark");
+    }
+
+    #[test]
+    fn font_variant_and_font_synthesis_expand_and_serialize() {
+        let v = |v: &str| DeclarationBlock::parse(&format!("font-variant: {v}"));
+        let b = v("sub ordinal small-caps common-ligatures");
+        assert_eq!(b.property_value("font-variant-numeric"), "ordinal");
+        assert_eq!(b.property_value("font-variant-emoji"), "normal");
+        assert_eq!(
+            b.property_value("font-variant"),
+            "common-ligatures small-caps ordinal sub"
+        );
+        assert_eq!(v("none").property_value("font-variant"), "none");
+        assert_eq!(v("normal").property_value("font-variant"), "normal");
+        assert_eq!(
+            v("swash(a) historical-forms").property_value("font-variant-alternates"),
+            "historical-forms swash(a)"
+        );
+        for invalid in [
+            "normal none",
+            "small-caps none",
+            "sub super",
+            "jis78 jis83",
+            "swash(a, b)",
+        ] {
+            assert!(v(invalid).is_empty(), "{invalid}");
+        }
+        let s = |v: &str| DeclarationBlock::parse(&format!("font-synthesis: {v}"));
+        let b = s("position oblique-only");
+        assert_eq!(b.property_value("font-synthesis-weight"), "none");
+        assert_eq!(b.property_value("font-synthesis-style"), "oblique-only");
+        assert_eq!(b.property_value("font-synthesis"), "oblique-only position");
+        assert_eq!(s("none").property_value("font-synthesis"), "none");
+        assert_eq!(
+            s("small-caps style weight").property_value("font-synthesis"),
+            "weight style small-caps"
+        );
+        for invalid in ["auto", "none weight", "style oblique-only", "weight weight"] {
+            assert!(s(invalid).is_empty(), "{invalid}");
+        }
     }
 }

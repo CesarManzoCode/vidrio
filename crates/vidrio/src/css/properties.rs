@@ -148,6 +148,7 @@ pub const LONGHANDS: &[&str] = &[
     "font-size-adjust",
     "font-stretch",
     "font-style",
+    "font-synthesis-position",
     "font-synthesis-small-caps",
     "font-synthesis-style",
     "font-synthesis-weight",
@@ -174,6 +175,7 @@ pub const LONGHANDS: &[&str] = &[
     "hanging-punctuation",
     "height",
     "hyphenate-character",
+    "hyphenate-limit-chars",
     "hyphens",
     "image-orientation",
     "image-rendering",
@@ -320,6 +322,7 @@ pub const LONGHANDS: &[&str] = &[
     "text-align",
     "text-align-last",
     "text-anchor",
+    "text-autospace",
     "text-combine-upright",
     "text-decoration-color",
     "text-decoration-line",
@@ -378,16 +381,11 @@ pub const LONGHANDS: &[&str] = &[
     "border-image",
     "container",
     "contain-intrinsic-size",
-    "font",
-    "font-synthesis",
-    "font-variant",
     "mask",
     "marker",
     "offset",
     "text-emphasis",
-    "text-wrap",
     "transition",
-    "white-space",
 ];
 
 /// A shorthand with an expansion: its name, how its value is written and
@@ -434,6 +432,21 @@ pub enum Kind {
     /// `grid`: a `grid-template`, or an auto-flow axis with its implicit
     /// track sizes (css-grid-2 §7.8).
     Grid,
+    /// `white-space`: `normal`, `pre`, `pre-wrap`, `pre-line`, or a
+    /// collapse and a wrap mode in any order (css-text-4 §3).
+    WhiteSpace,
+    /// `text-wrap`: a wrap mode and a wrap style in any order
+    /// (css-text-4 §6.1).
+    TextWrap,
+    /// `font`: the font longhands it sets, then the ones it only resets
+    /// (CSS Fonts 4 §2.8).
+    Font,
+    /// `font-variant`: `normal`, `none` or the values of its longhands
+    /// in any order (CSS Fonts 4).
+    FontVariant,
+    /// `font-synthesis`: `none` or the aspects that may be synthesized
+    /// (CSS Fonts 4).
+    FontSynthesis,
 }
 
 const fn sh(
@@ -890,6 +903,67 @@ pub static SHORTHANDS: &[Shorthand] = &[
             ("grid-auto-flow", "row"),
         ],
     ),
+    sh(
+        "white-space",
+        Kind::WhiteSpace,
+        &[
+            ("white-space-collapse", "collapse"),
+            ("text-wrap-mode", "wrap"),
+        ],
+    ),
+    sh(
+        "text-wrap",
+        Kind::TextWrap,
+        &[("text-wrap-mode", "wrap"), ("text-wrap-style", "auto")],
+    ),
+    sh(
+        "font",
+        Kind::Font,
+        &[
+            ("font-style", "normal"),
+            ("font-variant-caps", "normal"),
+            ("font-weight", "normal"),
+            ("font-stretch", "normal"),
+            ("font-size", "medium"),
+            ("line-height", "normal"),
+            ("font-family", "serif"),
+            ("font-size-adjust", "none"),
+            ("font-kerning", "auto"),
+            ("font-variant-alternates", "normal"),
+            ("font-variant-east-asian", "normal"),
+            ("font-variant-emoji", "normal"),
+            ("font-variant-ligatures", "normal"),
+            ("font-variant-numeric", "normal"),
+            ("font-variant-position", "normal"),
+            ("font-feature-settings", "normal"),
+            ("font-language-override", "normal"),
+            ("font-optical-sizing", "auto"),
+            ("font-variation-settings", "normal"),
+        ],
+    ),
+    sh(
+        "font-variant",
+        Kind::FontVariant,
+        &[
+            ("font-variant-ligatures", "normal"),
+            ("font-variant-caps", "normal"),
+            ("font-variant-alternates", "normal"),
+            ("font-variant-numeric", "normal"),
+            ("font-variant-east-asian", "normal"),
+            ("font-variant-position", "normal"),
+            ("font-variant-emoji", "normal"),
+        ],
+    ),
+    sh(
+        "font-synthesis",
+        Kind::FontSynthesis,
+        &[
+            ("font-synthesis-weight", "auto"),
+            ("font-synthesis-style", "auto"),
+            ("font-synthesis-small-caps", "auto"),
+            ("font-synthesis-position", "auto"),
+        ],
+    ),
 ];
 
 /// Legacy names that parse as another property (CSS Cascade's "legacy
@@ -902,6 +976,8 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("page-break-after", "break-after"),
     ("page-break-before", "break-before"),
     ("page-break-inside", "break-inside"),
+    // CSS Fonts 4: `font-stretch` is the legacy name of `font-width`.
+    ("font-width", "font-stretch"),
     // css-flexbox-1 Appendix A.
     ("-webkit-align-content", "align-content"),
     ("-webkit-align-items", "align-items"),
@@ -2174,6 +2250,14 @@ pub static PROPERTIES: &[Property] = &[
         "normal | italic | oblique <angle [-90,90]>?",
     ),
     p(
+        "font-synthesis-position",
+        Y,
+        "auto",
+        A::All,
+        Cv::Generic,
+        SYNTHESIS,
+    ),
+    p(
         "font-synthesis-small-caps",
         Y,
         "auto",
@@ -2187,7 +2271,7 @@ pub static PROPERTIES: &[Property] = &[
         "auto",
         A::All,
         Cv::Generic,
-        SYNTHESIS,
+        "auto | none | oblique-only",
     ),
     p(
         "font-synthesis-weight",
@@ -2203,7 +2287,9 @@ pub static PROPERTIES: &[Property] = &[
         "normal",
         A::All,
         Cv::Generic,
-        "",
+        "normal | [ stylistic( <custom-ident> ) || historical-forms || styleset( <custom-ident># ) \
+       || character-variant( <custom-ident># ) || swash( <custom-ident> ) \
+       || ornaments( <custom-ident> ) || annotation( <custom-ident> ) ]",
     ),
     p(
         "font-variant-caps",
@@ -2377,6 +2463,14 @@ pub static PROPERTIES: &[Property] = &[
         A::All,
         Cv::Generic,
         "auto | <string>",
+    ),
+    p(
+        "hyphenate-limit-chars",
+        Y,
+        "auto",
+        A::All,
+        Cv::Integer,
+        "[ auto | <integer [1,∞]> ]{1,3}",
     ),
     p(
         "hyphens",
@@ -3438,6 +3532,15 @@ pub static PROPERTIES: &[Property] = &[
         "start | middle | end",
     ),
     p(
+        "text-autospace",
+        Y,
+        "normal",
+        A::All,
+        Cv::Generic,
+        "normal | auto | no-autospace \
+       | [ [ ideograph-alpha || ideograph-numeric || punctuation ] || [ insert | replace ] ]",
+    ),
+    p(
         "text-combine-upright",
         N,
         "none",
@@ -3880,51 +3983,6 @@ pub const UNEXPANDED_SHORTHANDS: &[(&str, &[&str])] = &[
         &["contain-intrinsic-width", "contain-intrinsic-height"],
     ),
     (
-        "font",
-        &[
-            "font-style",
-            "font-variant-caps",
-            "font-weight",
-            "font-stretch",
-            "font-size",
-            "line-height",
-            "font-family",
-            "font-size-adjust",
-            "font-kerning",
-            "font-variant-alternates",
-            "font-variant-east-asian",
-            "font-variant-emoji",
-            "font-variant-ligatures",
-            "font-variant-numeric",
-            "font-variant-position",
-            "font-feature-settings",
-            "font-language-override",
-            "font-optical-sizing",
-            "font-variation-settings",
-            "font-palette",
-        ],
-    ),
-    (
-        "font-synthesis",
-        &[
-            "font-synthesis-weight",
-            "font-synthesis-style",
-            "font-synthesis-small-caps",
-        ],
-    ),
-    (
-        "font-variant",
-        &[
-            "font-variant-ligatures",
-            "font-variant-caps",
-            "font-variant-alternates",
-            "font-variant-numeric",
-            "font-variant-east-asian",
-            "font-variant-position",
-            "font-variant-emoji",
-        ],
-    ),
-    (
         "mask",
         &[
             "mask-image",
@@ -3952,7 +4010,6 @@ pub const UNEXPANDED_SHORTHANDS: &[(&str, &[&str])] = &[
         "text-emphasis",
         &["text-emphasis-style", "text-emphasis-color"],
     ),
-    ("text-wrap", &["text-wrap-mode", "text-wrap-style"]),
     (
         "transition",
         &[
@@ -3963,7 +4020,6 @@ pub const UNEXPANDED_SHORTHANDS: &[(&str, &[&str])] = &[
             "transition-behavior",
         ],
     ),
-    ("white-space", &["white-space-collapse", "text-wrap-mode"]),
 ];
 
 /// The longhands of any shorthand: the expanded ones, the ones kept as
@@ -4221,6 +4277,9 @@ mod tests {
             assert!(is_supported(name));
         }
         assert_eq!(canonical("word-wrap"), Some("overflow-wrap"));
+        assert_eq!(canonical("font-width"), Some("font-stretch"));
+        assert_eq!(property_of_attribute("wordWrap"), "word-wrap");
+        assert_eq!(property_of_attribute("fontWidth"), "font-width");
         assert_eq!(canonical("-webkit-flex"), Some("flex"));
         assert_eq!(canonical("-webkit-order"), Some("order"));
         assert!(!all_names().any(|n| n.starts_with("-webkit-flex")));
@@ -4298,7 +4357,11 @@ mod tests {
     #[test]
     fn the_idl_lists_every_property() {
         let idl = include_str!("../../idl/cssom-properties.idl");
-        for name in all_names() {
+        let aliases = ALIASES
+            .iter()
+            .map(|(a, _)| *a)
+            .filter(|a| !a.starts_with("-webkit-"));
+        for name in all_names().chain(aliases) {
             let camel = format!(" {};", camel_case(name));
             assert!(idl.contains(&camel), "{name}");
             if name.contains('-') {

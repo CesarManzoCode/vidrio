@@ -895,7 +895,48 @@ pub fn parse_property(name: &str, tokens: &[Token]) -> Option<Option<Vec<Value>>
     let src = properties::property(name)?.grammar?;
     let g = compiled(src)?;
     let input = significant(&to_components(tokens));
+    if name == "font-family" {
+        return Some(font_family(&input));
+    }
     Some(match_grammar(&g, &input).and_then(|v| canonical(name, v)))
+}
+
+/// `<'font-family'>` (CSS Fonts 4 §2.1): a list of `<string>`s,
+/// generic families and family names written as identifiers. A lone
+/// identifier may not be a CSS-wide keyword or `default`; inside a
+/// sequence of identifiers any identifier is part of the name.
+fn font_family(input: &[ComponentValue]) -> Option<Vec<Value>> {
+    let generics: Vec<&str> = definition("generic-family")?
+        .split('|')
+        .map(str::trim)
+        .collect();
+    let mut out = Vec::new();
+    for item in input.split(|c| matches!(c, ComponentValue::Token(Token::Comma))) {
+        if !out.is_empty() {
+            out.push(Value::Comma);
+        }
+        match item {
+            [] => return None,
+            [ComponentValue::Token(Token::String(s))] => out.push(Value::String(s.clone())),
+            [one] => {
+                let s = one.ident()?;
+                let lower = s.to_ascii_lowercase();
+                if generics.contains(&lower.as_str()) {
+                    out.push(Value::Keyword(lower));
+                } else if properties::is_css_wide_keyword(s) || lower == "default" {
+                    return None;
+                } else {
+                    out.push(Value::Ident(s.to_string()));
+                }
+            }
+            idents => {
+                for c in idents {
+                    out.push(Value::Ident(c.ident()?.to_string()));
+                }
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The serialization of the specified value of `name` (see
@@ -917,6 +958,17 @@ fn canonical(name: &str, values: Vec<Value>) -> Option<Vec<Value>> {
             } else {
                 without_empty_line_names(values)
             }
+        }
+        // A missing third value is the second, a missing second `auto`.
+        "hyphenate-limit-chars" => {
+            let mut values = values;
+            if values.len() == 3 && values[2] == values[1] {
+                values.pop();
+            }
+            if values.len() == 2 && values[1].keyword() == Some("auto") {
+                values.pop();
+            }
+            values
         }
         // `row` is the default axis: `row dense` is `dense`.
         "grid-auto-flow" => match values.as_slice() {
@@ -1151,6 +1203,48 @@ mod tests {
             Some("right 10% bottom")
         );
         assert_eq!(m("<position>", "left right"), None);
+    }
+
+    #[test]
+    fn font_family_names_may_contain_reserved_words() {
+        let f = |t: &str| {
+            let tokens = crate::css::tokenizer::tokenize(t);
+            specified("font-family", &tokens).flatten()
+        };
+        assert_eq!(f("a, Serif").as_deref(), Some("a, serif"));
+        assert_eq!(
+            f("x initial, default y").as_deref(),
+            Some("x initial, default y")
+        );
+        assert_eq!(f("'a b', c d").as_deref(), Some("\"a b\", c d"));
+        assert_eq!(f("default"), None);
+        assert_eq!(f("a, inherit"), None);
+        assert_eq!(f("x 'y'"), None);
+        assert_eq!(f("0x"), None);
+        assert_eq!(f("a,"), None);
+    }
+
+    #[test]
+    fn hyphenate_limit_chars_and_text_autospace_take_their_shortest_form() {
+        let v = |name: &str, t: &str| {
+            let tokens = crate::css::tokenizer::tokenize(t);
+            specified(name, &tokens).flatten()
+        };
+        let h = |t: &str| v("hyphenate-limit-chars", t);
+        assert_eq!(h("auto auto auto").as_deref(), Some("auto"));
+        assert_eq!(h("5 2 2").as_deref(), Some("5 2"));
+        assert_eq!(h("auto 2 auto").as_deref(), Some("auto 2 auto"));
+        assert_eq!(h("auto auto 2").as_deref(), Some("auto auto 2"));
+        assert_eq!(h("1 2 3 4"), None);
+        assert_eq!(h("1.2"), None);
+        let a = |t: &str| v("text-autospace", t);
+        assert_eq!(
+            a("insert punctuation ideograph-alpha").as_deref(),
+            Some("ideograph-alpha punctuation insert")
+        );
+        assert_eq!(a("no-autospace").as_deref(), Some("no-autospace"));
+        assert_eq!(a("punctuation normal"), None);
+        assert_eq!(a("insert replace"), None);
     }
 
     #[test]

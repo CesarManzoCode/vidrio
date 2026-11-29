@@ -1326,8 +1326,8 @@ impl<'a> Cascaded<'a> {
 
 /// The longhands a declaration sets: itself, every longhand for `all`,
 /// and the longhands of a shorthand kept as one declaration when its
-/// value is a CSS-wide keyword (or, for `background`, a lone color, and
-/// for `font`, `white-space` and `text-wrap`, any valid value; see
+/// value is a CSS-wide keyword (or, for `background`,
+/// `background-position` and `border-image`, any valid value; see
 /// [`shorthand_value`]).
 fn expanded_names(d: &Declaration) -> Vec<String> {
     if d.name.starts_with("--") || properties::property(&d.name).is_some() {
@@ -1456,8 +1456,7 @@ fn with_initials(
 }
 
 /// The longhand values of a shorthand vidrio keeps as one declaration
-/// but splits for the cascade: `font` (CSS Fonts 4 §2.8), `white-space`
-/// (css-text-4 §3), `text-wrap` (css-text-4 §6.1), `background` and
+/// but splits for the cascade: `background` and
 /// `background-position` (css-backgrounds-3 §3.10, §3.6) and
 /// `border-image` (css-backgrounds-3 §6.8). `None` for other
 /// shorthands, for values with `var()` and for invalid values.
@@ -1470,52 +1469,6 @@ fn split_shorthand(name: &str, tokens: &[Token]) -> Option<Vec<(&'static str, Ve
         return None;
     }
     match name {
-        "white-space" => {
-            let keyword = |k: &str| tokenize(k);
-            if let [c] = comps.as_slice() {
-                let pair = match ident_of(c).as_deref() {
-                    Some("normal") => Some(("collapse", "wrap")),
-                    Some("pre") => Some(("preserve", "nowrap")),
-                    Some("pre-wrap") => Some(("preserve", "wrap")),
-                    Some("pre-line") => Some(("preserve-breaks", "wrap")),
-                    _ => None,
-                };
-                if let Some((collapse, wrap)) = pair {
-                    return Some(with_initials(
-                        "white-space",
-                        vec![
-                            ("white-space-collapse", keyword(collapse)),
-                            ("text-wrap-mode", keyword(wrap)),
-                        ],
-                    ));
-                }
-            }
-            let mut set: Vec<(&'static str, Vec<Token>)> = Vec::new();
-            for c in &comps {
-                let longhand = ["white-space-collapse", "text-wrap-mode"]
-                    .into_iter()
-                    .find(|l| matches_longhand(l, c))?;
-                if set.iter().any(|(n, _)| *n == longhand) {
-                    return None;
-                }
-                set.push((longhand, c.clone()));
-            }
-            Some(with_initials("white-space", set))
-        }
-        "text-wrap" => {
-            let mut set: Vec<(&'static str, Vec<Token>)> = Vec::new();
-            for c in &comps {
-                let longhand = ["text-wrap-mode", "text-wrap-style"]
-                    .into_iter()
-                    .find(|l| matches_longhand(l, c))?;
-                if set.iter().any(|(n, _)| *n == longhand) {
-                    return None;
-                }
-                set.push((longhand, c.clone()));
-            }
-            Some(with_initials("text-wrap", set))
-        }
-        "font" => split_font(&comps),
         "background" => split_background(&comps),
         "background-position" => {
             let mut xs = Vec::new();
@@ -1859,6 +1812,13 @@ fn split_border_image(comps: &[Vec<Token>]) -> Option<Vec<(&'static str, Vec<Tok
         set.push(("border-image-repeat", join(&r)));
     }
     Some(with_initials("border-image", set))
+}
+
+/// The longhands a `font` value sets (every longhand of `font`, with
+/// the initial values of those it does not mention), or `None` if the
+/// value is not a `font`.
+pub fn font_longhands(tokens: &[Token]) -> Option<Vec<(&'static str, Vec<Token>)>> {
+    split_font(&components(tokens))
 }
 
 /// `font`: `[ <'font-style'> || <font-variant-css2> || <'font-weight'> ||
