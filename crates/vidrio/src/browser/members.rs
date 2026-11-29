@@ -63,6 +63,7 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         "HTMLMetaElement" => meta_element(agent, inv, member),
         "HTMLElement" => html_element(agent, inv, member),
         "HTMLTemplateElement" => template_element(agent, inv, member),
+        "HTMLImageElement" => image_element(agent, inv, member),
         "HTMLHyperlinkElementUtils" | "HyperlinkElementUtils" => {
             super::hyperlink::hyperlink(agent, inv, member)
         }
@@ -1136,6 +1137,53 @@ fn script_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R
     }))
 }
 
+/// How an attribute of an `img` element is reflected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reflect {
+    String,
+    Url,
+    Bool,
+}
+
+/// The content attribute an `HTMLImageElement` IDL attribute reflects
+/// (HTML 4.8.4 and the obsolete members of §16.3), and how.
+fn image_reflection(name: &str) -> Option<(&'static str, Reflect)> {
+    Some(match name {
+        "alt" => ("alt", Reflect::String),
+        "src" => ("src", Reflect::Url),
+        "srcset" => ("srcset", Reflect::String),
+        "sizes" => ("sizes", Reflect::String),
+        "useMap" => ("usemap", Reflect::String),
+        "isMap" => ("ismap", Reflect::Bool),
+        "name" => ("name", Reflect::String),
+        "lowsrc" => ("lowsrc", Reflect::Url),
+        "align" => ("align", Reflect::String),
+        "longDesc" => ("longdesc", Reflect::Url),
+        _ => return None,
+    })
+}
+
+/// `HTMLImageElement`: the attributes that reflect a string, a URL or a
+/// boolean content attribute.
+fn image_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> {
+    let (doc, el) = this_node(inv)?;
+    if let Some(name) = member.strip_prefix("get_") {
+        let (attr, how) = image_reflection(name)?;
+        return Some(Ok(match how {
+            Reflect::String => reflect_string(&doc, el, attr),
+            Reflect::Url => IdlValue::String(reflect_url(&doc, el, attr)),
+            Reflect::Bool => IdlValue::Bool(doc.borrow().get_attribute(el, attr).is_some()),
+        }));
+    }
+    let name = member.strip_prefix("set_")?;
+    let (attr, how) = image_reflection(name)?;
+    match how {
+        Reflect::Bool => set_bool_attr(agent, &doc, el, attr, inv.bool(0)),
+        Reflect::String | Reflect::Url => set_attr(agent, &doc, el, attr, &inv.str(0)),
+    }
+    Some(Ok(IdlValue::Undefined))
+}
+
 fn iframe_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> {
     let (doc, el) = this_node(inv)?;
     let ua = super::ua()?;
@@ -1446,6 +1494,21 @@ mod tests {
             limited_keyword("Manual", &["named", "manual"]),
             Some("manual")
         );
+    }
+
+    #[test]
+    fn image_attributes_reflect_their_content_attributes() {
+        assert_eq!(image_reflection("src"), Some(("src", Reflect::Url)));
+        assert_eq!(
+            image_reflection("useMap"),
+            Some(("usemap", Reflect::String))
+        );
+        assert_eq!(image_reflection("isMap"), Some(("ismap", Reflect::Bool)));
+        assert_eq!(
+            image_reflection("longDesc"),
+            Some(("longdesc", Reflect::Url))
+        );
+        assert_eq!(image_reflection("naturalWidth"), None);
     }
 
     #[test]

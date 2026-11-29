@@ -5,6 +5,7 @@
 //! `load`/`error` events; and "run a classic script" (HTML §8.1.4.4).
 //! Module scripts are fetched and linked by [`super::module`].
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use vjs::gc::{Object, Realm, Trace, Tracer};
@@ -17,6 +18,7 @@ use crate::bindings::RealmState;
 use crate::dom::events::{EventInit, Target};
 use crate::dom::{DocRef, NodeId};
 use crate::encoding::Encoding;
+use crate::html::Parser;
 use crate::url::Url;
 
 pub type ScriptId = u64;
@@ -365,11 +367,34 @@ pub fn prepare_script(agent: &mut Agent, doc: &DocRef, el: NodeId) {
             // Ready already (a fetch that failed synchronously).
             script_ready(agent, id);
         }
+    } else if kind == ScriptType::Classic
+        && parser_document
+        && waits_for_style_sheets(doc, info.active_parser().as_ref())
+    {
+        // An inline classic script of the parser while a style sheet
+        // blocks scripts: it becomes the pending parsing-blocking script,
+        // and the parser runs it once the sheet is done.
+        info.pending_parsing_blocking.set(Some(id));
+        if let Some(e) = ua.scripts.borrow_mut().get_mut(&id) {
+            e.on_ready = OnReady::ParsingBlocking;
+        }
     } else {
-        // An inline classic script or an import map: no style sheet ever
-        // blocks scripts, so it runs now.
+        // An inline classic script or an import map that nothing blocks
+        // runs now.
         execute_script_element(agent, id);
     }
+}
+
+/// Whether an inline classic script the HTML parser `parser` inserted
+/// waits for the style sheets of `doc` (step 32 of "prepare the script
+/// element"): the parser's script nesting level is not greater than one
+/// (not a script that `document.write` inserted from another script) and
+/// the document has a style sheet that is blocking scripts.
+fn waits_for_style_sheets(doc: &DocRef, parser: Option<&Rc<RefCell<Parser>>>) -> bool {
+    let Some(parser) = parser else {
+        return false;
+    };
+    parser.borrow().script_nesting_level() <= 1 && crate::css::sheets::has_blocking(doc)
 }
 
 /// "Fetch a classic script" for script `id`.
@@ -650,5 +675,27 @@ mod tests {
         assert!(supports("importmap"));
         assert!(!supports("speculationrules"));
         assert!(!supports("Module"));
+    }
+
+    #[test]
+    fn inline_scripts_wait_for_blocking_style_sheets() {
+        use crate::css::sheets;
+        use crate::dom::Document;
+
+        let doc: DocRef = Rc::new(RefCell::new(Document::new_html()));
+        let parser = Rc::new(RefCell::new(Parser::new(doc.clone(), true)));
+        let link = doc.borrow_mut().create_html_element("link");
+        parser.borrow_mut().increment_script_nesting_level();
+        assert!(!waits_for_style_sheets(&doc, Some(&parser)));
+        sheets::add_blocking(&doc, link);
+        assert!(waits_for_style_sheets(&doc, Some(&parser)));
+        // Without a parser (a script inserted by DOM methods) or from a
+        // script that `document.write` inserted, it never waits.
+        assert!(!waits_for_style_sheets(&doc, None));
+        parser.borrow_mut().increment_script_nesting_level();
+        assert!(!waits_for_style_sheets(&doc, Some(&parser)));
+        parser.borrow_mut().decrement_script_nesting_level();
+        sheets::remove_blocking(&doc, link);
+        assert!(!waits_for_style_sheets(&doc, Some(&parser)));
     }
 }
