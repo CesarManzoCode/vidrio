@@ -444,6 +444,12 @@ impl InlineContent {
     }
 }
 
+/// Text of only white space, which is not rendered between two
+/// table-internal boxes.
+fn is_white_space_text(item: &InlineItem) -> bool {
+    matches!(item, InlineItem::Text { text, .. } if text.chars().all(is_collapsible_space))
+}
+
 /// The style of an anonymous box inside a box with style `parent`.
 pub(crate) fn anonymous_style(parent: &ComputedStyle) -> Rc<ComputedStyle> {
     let initial = initial_style();
@@ -463,6 +469,12 @@ struct Sink {
     blocks: Vec<BoxNode>,
     run: InlineContent,
     open: Vec<usize>,
+    /// Consecutive table-internal boxes whose parent is an inline box:
+    /// they go into one anonymous inline table (CSS 2 §17.2.1, rule 3).
+    table_parts: Vec<BoxNode>,
+    /// White space after the last of `table_parts`: dropped if another
+    /// part follows, kept after the table otherwise.
+    table_space: Vec<InlineItem>,
 }
 
 impl Sink {
@@ -471,14 +483,55 @@ impl Sink {
             blocks: Vec::new(),
             run: InlineContent::default(),
             open: Vec::new(),
+            table_parts: Vec::new(),
+            table_space: Vec::new(),
         }
     }
 
     fn push(&mut self, item: InlineItem) {
+        if !self.table_parts.is_empty() {
+            if is_white_space_text(&item) {
+                self.table_space.push(item);
+                return;
+            }
+            self.flush_table();
+        }
         self.run.items.push(item);
     }
 
+    /// A table-internal box inside the innermost open inline box; white
+    /// space between it and the previous part is not rendered
+    /// (css-tables-3 §3.3, step 1).
+    fn push_table_part(&mut self, b: BoxNode) {
+        self.table_space.clear();
+        self.table_parts.push(b);
+    }
+
+    /// Wraps the pending table parts in an anonymous inline table,
+    /// inheriting from the inline box they are in, followed by the white
+    /// space after them.
+    fn flush_table(&mut self) {
+        if self.table_parts.is_empty() {
+            return;
+        }
+        let parts = std::mem::take(&mut self.table_parts);
+        let space = std::mem::take(&mut self.table_space);
+        let parent = match self.open.last() {
+            Some(&i) => self.run.boxes[i].style.clone(),
+            None => initial_style(),
+        };
+        let (mut kids, grid) = fix_table(parts, &parent);
+        kids.push(anonymous_table_box(&parent, TableRole::Table, grid));
+        let mut wrapper = anonymous_table_box(&parent, TableRole::Wrapper, kids);
+        if let BoxKind::Container(c) = &mut wrapper.kind {
+            c.inline_level = true;
+        }
+        self.run.items.push(InlineItem::Atomic(wrapper));
+        self.run.items.extend(space);
+    }
+
     fn open(&mut self, b: InlineBox) {
+        self.flush_table();
         let i = self.run.boxes.len();
         self.run.boxes.push(b);
         self.run.items.push(InlineItem::Open(i));
@@ -486,6 +539,7 @@ impl Sink {
     }
 
     fn close(&mut self) {
+        self.flush_table();
         if let Some(i) = self.open.pop() {
             self.run.items.push(InlineItem::Close(i));
         }
@@ -494,6 +548,7 @@ impl Sink {
     /// A block-level box: inline boxes open around it are split (CSS 2
     /// §9.2.1.1).
     fn push_block(&mut self, parent: &ComputedStyle, b: BoxNode) {
+        self.flush_table();
         let open = std::mem::take(&mut self.open);
         for &i in open.iter().rev() {
             self.run.boxes[i].split_end = true;
@@ -518,6 +573,7 @@ impl Sink {
     /// moves its floats and out-of-flow boxes out when it only holds
     /// collapsible white space.
     fn flush(&mut self, parent: &ComputedStyle) {
+        self.flush_table();
         let run = std::mem::take(&mut self.run);
         if run.items.is_empty() {
             return;
@@ -857,6 +913,8 @@ impl<'a> Builder<'a> {
             sink.push(InlineItem::Float(b));
         } else if inline_level {
             sink.push(InlineItem::Atomic(b));
+        } else if !sink.open.is_empty() && role_of(&b).is_internal() {
+            sink.push_table_part(b);
         } else {
             sink.push_block(parent, b);
         }

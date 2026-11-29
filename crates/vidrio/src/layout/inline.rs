@@ -1372,6 +1372,7 @@ fn build_line(
     } else {
         (0..pieces.len()).collect()
     };
+    let order = place_edges(p, &pieces, order);
     let mut x = x_start;
     for &k in &order {
         pieces[k].x = x;
@@ -1708,6 +1709,71 @@ fn build_line(
         height: h,
         oofs,
     }
+}
+
+/// Puts the margins, borders and paddings of each inline box on the
+/// sides of its content that the box's own direction gives, after the
+/// content is reordered (CSS 2 §9.10, css-writing-modes-4 §2.4.3): its
+/// start edge goes left of the content in a left-to-right box and right
+/// of it in a right-to-left one, its end edge on the other side.
+/// Deeper boxes go first, so that an outer box wraps their edges.
+fn place_edges(p: &Prep, pieces: &[Piece], mut order: Vec<usize>) -> Vec<usize> {
+    let mut boxes: Vec<usize> = pieces
+        .iter()
+        .filter_map(|pc| match pc.kind {
+            PieceKind::Edge { b, .. } => Some(b),
+            _ => None,
+        })
+        .collect();
+    boxes.sort_unstable();
+    boxes.dedup();
+    let depth = |b: usize| {
+        let mut d = 0;
+        let mut cur = p.parent[b];
+        while let Some(x) = cur {
+            d += 1;
+            cur = p.parent[x];
+        }
+        d
+    };
+    boxes.sort_by_key(|&b| std::cmp::Reverse(depth(b)));
+    for b in boxes {
+        let inside = |k: usize| match &pieces[k].kind {
+            PieceKind::Edge { b: eb, .. } => *eb != b && is_inside(p, Some(*eb), b),
+            PieceKind::Run { owner, .. } | PieceKind::Generated { owner, .. } => {
+                is_inside(p, *owner, b)
+            }
+            PieceKind::Atomic(i) => is_inside(p, p.chars[*i].owner, b),
+            PieceKind::Anchor(_) => false,
+        };
+        if !order.iter().any(|&k| inside(k)) {
+            continue;
+        }
+        let start = take_edge(pieces, &mut order, b, true);
+        let end = take_edge(pieces, &mut order, b, false);
+        let first = order.iter().position(|&k| inside(k)).unwrap_or(0);
+        let last = order.iter().rposition(|&k| inside(k)).unwrap_or(0);
+        let (left, right) = if p.sts[p.box_st[b]].style.rtl() {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        if let Some(k) = right {
+            order.insert(last + 1, k);
+        }
+        if let Some(k) = left {
+            order.insert(first, k);
+        }
+    }
+    order
+}
+
+/// Removes the start (`open`) or end edge piece of box `b` from `order`.
+fn take_edge(pieces: &[Piece], order: &mut Vec<usize>, b: usize, open: bool) -> Option<usize> {
+    let i = order.iter().position(
+        |&k| matches!(pieces[k].kind, PieceKind::Edge { b: eb, open: o } if eb == b && o == open),
+    )?;
+    Some(order.remove(i))
 }
 
 /// True if a piece owned by `owner` is inside inline box `b`.

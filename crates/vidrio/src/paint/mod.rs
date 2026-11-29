@@ -149,9 +149,12 @@ fn build_list(
     tree: &crate::layout::fragment::FragmentTree,
     res: &dyn ImageSource,
 ) -> DisplayList {
+    // The body whose background goes to the canvas when the root has
+    // none: the first HTML `body` child of an HTML `html` root, in HTML
+    // and XHTML documents alike (css-backgrounds-3 §2.11.2).
     let body = {
         let d = doc.borrow();
-        if d.is_html() { d.body() } else { None }
+        d.body().filter(|&b| d.is_html_element(b, "body"))
     };
     build::build(tree, res.resources(), body)
 }

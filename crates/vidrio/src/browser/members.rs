@@ -62,6 +62,7 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         "HTMLIFrameElement" => iframe_element(agent, inv, member),
         "HTMLMetaElement" => meta_element(agent, inv, member),
         "HTMLElement" => html_element(agent, inv, member),
+        "HTMLTemplateElement" => template_element(agent, inv, member),
         "HTMLHyperlinkElementUtils" | "HyperlinkElementUtils" => {
             super::hyperlink::hyperlink(agent, inv, member)
         }
@@ -1221,6 +1222,50 @@ fn html_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> 
     Some(Ok(reflect_string(&doc, el, attr)))
 }
 
+/// `HTMLTemplateElement`: `content` is the template contents fragment
+/// (HTML 4.12.3), and `shadowRootMode` and `shadowRootSlotAssignment`
+/// reflect their attributes limited to known values.
+fn template_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> {
+    let (doc, el) = this_node(inv)?;
+    match member {
+        "get_content" => {
+            let contents = doc.borrow().template_contents(el)?;
+            Some(Ok(IdlValue::Object(crate::bindings::wrap_node(
+                agent, &doc, contents,
+            ))))
+        }
+        "get_shadowRootMode" => {
+            let v = doc
+                .borrow()
+                .get_attribute(el, "shadowrootmode")
+                .map(|v| limited_keyword(v, &["open", "closed"]).unwrap_or(""));
+            Some(Ok(IdlValue::string(v.unwrap_or(""))))
+        }
+        "get_shadowRootSlotAssignment" => {
+            let v = doc
+                .borrow()
+                .get_attribute(el, "shadowrootslotassignment")
+                .and_then(|v| limited_keyword(v, &["named", "manual"]));
+            Some(Ok(IdlValue::string(v.unwrap_or("named"))))
+        }
+        "set_shadowRootMode" | "set_shadowRootSlotAssignment" => {
+            let attr = if member == "set_shadowRootMode" {
+                "shadowrootmode"
+            } else {
+                "shadowrootslotassignment"
+            };
+            set_attr(agent, &doc, el, attr, &inv.str(0));
+            Some(Ok(IdlValue::Undefined))
+        }
+        _ => None,
+    }
+}
+
+/// The keyword of `known` that `v` matches ASCII case-insensitively.
+fn limited_keyword(v: &str, known: &[&'static str]) -> Option<&'static str> {
+    known.iter().copied().find(|k| v.eq_ignore_ascii_case(k))
+}
+
 /// The canonical keyword of a `dir` attribute value, if it is one.
 fn dir_keyword(v: &str) -> Option<&'static str> {
     ["ltr", "rtl", "auto"]
@@ -1392,6 +1437,16 @@ fn event_attribute(agent: &mut Agent, inv: &Invocation, owner: &str, member: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_attributes_are_limited_to_known_values() {
+        assert_eq!(limited_keyword("OPEN", &["open", "closed"]), Some("open"));
+        assert_eq!(limited_keyword("closed ", &["open", "closed"]), None);
+        assert_eq!(
+            limited_keyword("Manual", &["named", "manual"]),
+            Some("manual")
+        );
+    }
 
     #[test]
     fn dir_is_limited_to_known_values() {

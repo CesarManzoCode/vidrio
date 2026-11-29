@@ -102,3 +102,42 @@ fn rounded_overflow_clips_content() {
     assert_ne!(edge, RED);
     assert!(edge[0] > edge[1], "{edge:?}");
 }
+
+#[test]
+fn collapsed_outer_border_straddles_the_grid_line() {
+    // The 4px top border collapses into the table's top edge: half of it
+    // is the table grid box's border (20..22) and the band is centered on
+    // the grid line at 22, so it covers 20..24 and nothing above.
+    let fb = paint(
+        "<table style=\"position:absolute;left:10px;top:20px;border-collapse:collapse;\
+         border-top:4px solid rgb(0,0,255)\"><tr>\
+         <td style=\"padding:0;width:20px;height:10px\"></td></tr></table>",
+    );
+    for y in 16..30 {
+        let expected = if (20..24).contains(&y) { BLUE } else { WHITE };
+        assert_eq!(fb.pixel(20, y), expected, "pixel (20, {y})");
+    }
+}
+
+#[test]
+fn xhtml_body_background_reaches_the_canvas() {
+    // An XHTML document: the body's background propagates to the canvas
+    // as in an HTML document, so the whole viewport is green.
+    let mut d = vidrio::dom::Document::new(vidrio::dom::DocumentKind::Xml, "application/xhtml+xml");
+    vidrio::xml::parse_into(
+        &mut d,
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><style>\
+         body { background: rgb(0,128,0); margin: 0; height: 10px }</style></head>\
+         <body></body></html>",
+    )
+    .expect("well-formed");
+    let doc: DocRef = Rc::new(RefCell::new(d));
+    let options = PaintOptions {
+        viewport: (800, 600),
+        system_fonts: false,
+        web_fonts: Vec::new(),
+    };
+    let fb = paint_document(&doc, &NoResources, &options);
+    assert_eq!(fb.pixel(5, 5), GREEN);
+    assert_eq!(fb.pixel(700, 500), GREEN);
+}

@@ -11,15 +11,54 @@ use crate::css::om::{self, RuleKind, SheetRef};
 use crate::css::sheets;
 use crate::dom::events::{EventInit, Target};
 use crate::dom::{DocRef, NodeId};
+use crate::encoding::Encoding;
 use crate::url::Url;
 
 /// The deepest `@import` chain that is followed.
 const MAX_IMPORT_DEPTH: usize = 16;
 
-/// Decodes a sheet's bytes: a BOM or the `charset` of its content type
-/// (CSS Syntax §3.2), else UTF-8.
-fn decode(body: &[u8], content_type: Option<&str>) -> String {
-    super::loader::decode_script(body, content_type, crate::encoding::Encoding::Utf8)
+/// The fallback encoding of a sheet (CSS Syntax §3.2): the `charset` of
+/// its content type, else the label of a leading `@charset "…";` (with
+/// UTF-16BE/LE read as UTF-8), else the environment encoding.
+fn fallback_encoding(body: &[u8], content_type: Option<&str>, environment: Encoding) -> Encoding {
+    if let Some(e) = super::loader::charset_of(content_type) {
+        return e;
+    }
+    if let Some(e) = at_charset(body) {
+        return match e {
+            Encoding::Utf16Be | Encoding::Utf16Le => Encoding::Utf8,
+            e => e,
+        };
+    }
+    environment
+}
+
+/// The encoding named by an `@charset "…";` at the very start of the
+/// first 1024 bytes of `body`.
+fn at_charset(body: &[u8]) -> Option<Encoding> {
+    let head = &body[..body.len().min(1024)];
+    let rest = head.strip_prefix(b"@charset \"")?;
+    let end = rest.iter().position(|&b| b == b'"')?;
+    if rest.get(end + 1) != Some(&b';') {
+        return None;
+    }
+    Encoding::for_label_bytes(&rest[..end])
+}
+
+/// Decodes a sheet's bytes (CSS Syntax §3.2): a BOM wins, then the
+/// fallback encoding. Returns the text and the encoding used, which is
+/// the environment encoding of the sheets it imports.
+fn decode(body: &[u8], content_type: Option<&str>, environment: Encoding) -> (String, Encoding) {
+    crate::encoding::decode(body, fallback_encoding(body, content_type, environment))
+}
+
+/// The environment encoding of a `link` element's sheet: its `charset`
+/// attribute when it names an encoding, else the document's encoding.
+fn link_encoding(doc: &DocRef, node: NodeId) -> Encoding {
+    let d = doc.borrow();
+    d.get_attribute(node, "charset")
+        .and_then(Encoding::for_label)
+        .unwrap_or(d.encoding)
 }
 
 /// Runs when a `link` element is inserted, or its `rel`, `href`,
@@ -52,6 +91,7 @@ pub fn link_changed(doc: &DocRef, node: NodeId) {
         // No URL: nothing loads, and nothing fires (HTML §4.6.7.3).
         return;
     };
+    let environment = link_encoding(doc, node);
     let blocking = info.active_parser().is_some();
     if blocking {
         sheets::add_blocking(doc, node);
@@ -66,14 +106,14 @@ pub fn link_changed(doc: &DocRef, node: NodeId) {
                     essence.eq_ignore_ascii_case("text/css") || essence.is_empty()
                 });
                 css_type.then(|| {
-                    let text = decode(&r.body, r.content_type.as_deref());
+                    let (text, encoding) = decode(&r.body, r.content_type.as_deref(), environment);
                     let sheet = om::parse_sheet(&text);
                     {
                         let mut s = sheet.borrow_mut();
                         s.href = Some(r.url.href());
                         s.base_url = Some(r.url.href());
                     }
-                    sheet
+                    (sheet, encoding)
                 })
             }
             _ => None,
@@ -84,9 +124,9 @@ pub fn link_changed(doc: &DocRef, node: NodeId) {
         };
         let ok = sheet.is_some();
         if still_link {
-            if let Some(sheet) = &sheet {
+            if let Some((sheet, encoding)) = &sheet {
                 sheets::set_link_sheet(&doc2, node, Some(sheet.clone()));
-                load_imports(&doc2, sheet, 0);
+                load_imports(&doc2, sheet, *encoding, 0);
             }
             let event = if ok { "load" } else { "error" };
             super::navigable::fire_simple_event(
@@ -113,8 +153,9 @@ fn finish(agent: &mut Agent, doc: &DocRef, node: NodeId) {
 }
 
 /// Fetches the sheets of the `@import` rules of `sheet` (whose rules may
-/// be read before they arrive: `styleSheet` is `null` until then).
-pub fn load_imports(doc: &DocRef, sheet: &SheetRef, depth: usize) {
+/// be read before they arrive: `styleSheet` is `null` until then);
+/// `encoding` is the one `sheet` was decoded with.
+pub fn load_imports(doc: &DocRef, sheet: &SheetRef, encoding: Encoding, depth: usize) {
     if depth >= MAX_IMPORT_DEPTH {
         return;
     }
@@ -155,7 +196,8 @@ pub fn load_imports(doc: &DocRef, sheet: &SheetRef, depth: usize) {
         super::loader::fetch(&ua, url, Some(doc.clone()), move |agent, result| {
             if let (Ok(r), Some(rule), Some(parent)) = (result, rule2.upgrade(), parent.upgrade()) {
                 if (200..300).contains(&r.status) {
-                    let text = decode(&r.body, r.content_type.as_deref());
+                    let (text, child_encoding) =
+                        decode(&r.body, r.content_type.as_deref(), encoding);
                     let child = om::parse_sheet(&text);
                     {
                         let mut c = child.borrow_mut();
@@ -168,7 +210,7 @@ pub fn load_imports(doc: &DocRef, sheet: &SheetRef, depth: usize) {
                         child.borrow_mut().media = media.clone();
                         *sheet = Some(child.clone());
                     }
-                    load_imports(&doc2, &child, depth + 1);
+                    load_imports(&doc2, &child, child_encoding, depth + 1);
                 }
             }
             if let Some(info) = super::ua().and_then(|ua| ua.doc_info(&doc2)) {
@@ -189,7 +231,57 @@ pub fn style_changed(doc: &DocRef, node: NodeId) {
             .iter()
             .any(|r| matches!(&r.borrow().kind, RuleKind::Import { sheet: None, .. }));
         if has_imports {
-            load_imports(doc, &sheet, 0);
+            let encoding = doc.borrow().encoding;
+            load_imports(doc, &sheet, encoding, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_type_charset_wins_over_at_charset() {
+        let body = b"@charset \"shift_jis\"; p {}";
+        let e = fallback_encoding(body, Some("text/css; charset=iso-8859-1"), Encoding::Utf8);
+        assert_eq!(e, Encoding::for_label("iso-8859-1").unwrap());
+        assert_eq!(
+            fallback_encoding(body, Some("text/css"), Encoding::Utf8),
+            Encoding::for_label("shift_jis").unwrap()
+        );
+    }
+
+    #[test]
+    fn at_charset_must_match_byte_for_byte() {
+        assert_eq!(
+            at_charset(b"@charset \"Big5\";"),
+            Encoding::for_label("big5")
+        );
+        assert_eq!(at_charset(b"@CHARSET \"big5\";"), None);
+        assert_eq!(at_charset(b"@charset  \"big5\";"), None);
+        assert_eq!(at_charset(b"@charset 'big5';"), None);
+        assert_eq!(at_charset(b"@charset \"big5\" ;"), None);
+        assert_eq!(at_charset(b" @charset \"big5\";"), None);
+        assert_eq!(at_charset(b"@charset \"bogus\";"), None);
+    }
+
+    #[test]
+    fn utf16_at_charset_reads_as_utf8_and_environment_is_the_fallback() {
+        let latin1 = Encoding::for_label("windows-1252").unwrap();
+        assert_eq!(
+            fallback_encoding(b"@charset \"utf-16le\";", None, latin1),
+            Encoding::Utf8
+        );
+        assert_eq!(fallback_encoding(b"p { color: red }", None, latin1), latin1);
+    }
+
+    #[test]
+    fn decoding_uses_the_bom_then_the_fallback() {
+        let latin1 = Encoding::for_label("windows-1252").unwrap();
+        let (text, e) = decode(b".\xf1\xdd {}", None, latin1);
+        assert_eq!((text.as_str(), e), (".\u{f1}\u{dd} {}", latin1));
+        let (text, e) = decode(b"\xef\xbb\xbf.\xc3\xb1 {}", None, latin1);
+        assert_eq!((text.as_str(), e), (".\u{f1} {}", Encoding::Utf8));
     }
 }

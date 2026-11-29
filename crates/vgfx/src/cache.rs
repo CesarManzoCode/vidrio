@@ -61,7 +61,12 @@ impl GlyphCache {
         }
         let scale = key.size() / face.units_per_em() as f32;
         let mask = match face.outline(glyph) {
-            Some(o) => rasterize(&o, scale, key.subpixel as f32 / 4.0, 0.0),
+            Some(o) => rasterize(
+                &o,
+                scale,
+                key.subpixel as f32 / 4.0,
+                ascent_snap(face, scale),
+            ),
             None => Mask::default(),
         };
         let m = Arc::new(mask);
@@ -85,6 +90,16 @@ impl GlyphCache {
     pub fn clear(&mut self) {
         self.map.clear();
     }
+}
+
+/// The vertical offset that puts the font's ascent line on a pixel
+/// boundary (light vertical hinting): glyphs are drawn from a baseline
+/// rounded to whole pixels, so a fractional ascent would leave the top
+/// and bottom edges of every glyph partly covered. The glyph moves by
+/// less than half a pixel.
+fn ascent_snap(face: &Face, scale: f32) -> f32 {
+    let ascent = face.metrics().ascent as f32 * scale;
+    ascent - ascent.round()
 }
 
 #[cfg(test)]

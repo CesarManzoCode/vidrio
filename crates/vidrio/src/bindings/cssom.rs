@@ -179,6 +179,20 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
                 None => IdlValue::Null,
             })
         }
+        // The disabled flag of a `style` element's sheet (HTML 4.2.6):
+        // false, and setting it does nothing, while it has none.
+        "HTMLStyleElement" if member == "get_disabled" => {
+            let (doc, node) = this_node(inv)?;
+            let sheet = sheets::sheet_of(&doc, node);
+            Ok(IdlValue::Bool(sheet.is_some_and(|s| s.borrow().disabled)))
+        }
+        "HTMLStyleElement" if member == "set_disabled" => {
+            let (doc, node) = this_node(inv)?;
+            if let Some(s) = sheets::sheet_of(&doc, node) {
+                s.borrow_mut().disabled = inv.bool(0);
+            }
+            Ok(IdlValue::Undefined)
+        }
         "CSS" => css_namespace(agent, state, inv, member),
         "Window" if member == "matchMedia" => match_media(agent, state, inv),
         "Window" if member == "getComputedStyle" => get_computed_style(agent, state, inv),

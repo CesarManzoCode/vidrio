@@ -236,3 +236,28 @@ fn captions_go_below_and_spacing_surrounds_the_cells() {
     assert_eq!(rect(&d, &t, "cap"), r(0.0, 22.0, 32.0, 10.0));
     assert_eq!(table_box(&d, &t, "t"), r(0.0, 0.0, 32.0, 32.0));
 }
+
+#[test]
+fn cells_inside_an_inline_make_one_anonymous_inline_table() {
+    // The two cells have an inline parent: they share one anonymous
+    // inline table on the line of `a` and `d`, and the white space
+    // between them is not rendered (CSS 2 §17.2.1).
+    let Some((d, t)) = lay(concat!(
+        "<div><span>a <span id=b style='display: table-cell'>b</span>\n",
+        "  <span id=c style='display: table-cell'>c</span> d</span></div>",
+    )) else {
+        return;
+    };
+    assert_eq!(rect(&d, &t, "b"), r(20.0, 0.0, 10.0, 10.0));
+    assert_eq!(rect(&d, &t, "c"), r(30.0, 0.0, 10.0, 10.0));
+
+    // With a block parent the anonymous table is block-level.
+    let Some((d, t)) = lay(concat!(
+        "<div>a<div><span id=b style='display: table-cell'>b</span> ",
+        "<span id=c style='display: table-cell'>c</span></div></div>",
+    )) else {
+        return;
+    };
+    assert_eq!(rect(&d, &t, "b"), r(0.0, 10.0, 10.0, 10.0));
+    assert_eq!(rect(&d, &t, "c"), r(10.0, 10.0, 10.0, 10.0));
+}

@@ -798,7 +798,14 @@ impl Builder<'_> {
             if let Some(sides) = &f.collapsed_borders {
                 if f.is_visible() {
                     let clip = self.own_clip(f);
-                    let r = f.rect;
+                    // The bands straddle the grid lines: a cell's border
+                    // box runs between them, while the table grid box's
+                    // border box also holds half of its outer borders.
+                    let r = if std::ptr::eq(f, table) {
+                        f.padding_rect()
+                    } else {
+                        f.rect
+                    };
                     let w: Vec<f64> = sides.iter().map(|s| snap_width(s.width)).collect();
                     let bands = [
                         Rect::new(

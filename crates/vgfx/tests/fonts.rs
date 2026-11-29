@@ -105,6 +105,14 @@ fn ahem_square_coverage_is_exact() {
     let again = cache.get(&face, x, 20.0, 0.0);
     assert!(std::sync::Arc::ptr_eq(&m, &again));
     assert_eq!(cache.stats(), (1, 1));
+    // At 16px the ascent is 12.8px: the square moves up 0.2px so that it
+    // covers 13 whole rows above the baseline and 3 below.
+    let m = cache.get(&face, x, 16.0, 0.0);
+    assert_eq!((m.width, m.height, m.left, m.top), (16, 16, 0, -13));
+    assert!(
+        m.data.iter().all(|&c| c == 255),
+        "every pixel fully covered at 16px"
+    );
     // The ascent box at 10px: 10×8 pixels, exact too.
     let e = face.glyph_index('É' as u32).unwrap();
     let m = rasterize(&face.outline(e).unwrap(), 0.01, 0.0, 0.0);

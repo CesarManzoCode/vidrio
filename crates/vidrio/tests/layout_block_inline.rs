@@ -305,3 +305,22 @@ fn bidi_paragraphs() {
     ids.reverse();
     assert_eq!(over.glyphs.iter().map(|g| g.id).collect::<Vec<u16>>(), ids);
 }
+
+#[test]
+fn inline_box_edges_follow_the_box_direction() {
+    let Some((d, t)) = lay(concat!(
+        "<div style='width:200px; direction:rtl; text-align:left'>",
+        "AB <span id=a style='margin-left:20px'>CD</span></div>",
+        "<div style='width:200px'>",
+        "AB <span id=b style='direction:rtl; padding-left:20px'>CD</span></div>",
+    )) else {
+        return;
+    };
+    // A right-to-left paragraph of left-to-right text keeps the logical
+    // order, and the left margin (the end side of the right-to-left
+    // span) stays on the left of "CD": not reordered on its own.
+    assert_eq!(rect(&d, &t, "a"), r(50.0, 0.0, 20.0, 10.0));
+    // A right-to-left span without embedding in left-to-right text: its
+    // left padding (its end side) is on the left of its content too.
+    assert_eq!(rect(&d, &t, "b"), r(30.0, 10.0, 40.0, 10.0));
+}

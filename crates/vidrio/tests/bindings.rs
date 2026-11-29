@@ -461,3 +461,49 @@ fn window_named_properties_expose_elements_by_id() {
     );
     assert_eq!(r, "ok");
 }
+
+#[test]
+fn template_content_is_the_parsed_fragment() {
+    let (mut agent, realm) =
+        window("<!doctype html><body><template id=t><p class=target>v</p></template></body>");
+    let r = run(
+        &mut agent,
+        realm,
+        r#"(function () {
+  var t = document.getElementById("t");
+  var c = t.content;
+  if (!(c instanceof DocumentFragment)) return "not a fragment";
+  if (c !== t.content) return "not the same object";
+  if (t.childNodes.length !== 0) return "children outside the contents";
+  var copy = c.cloneNode(true);
+  document.body.appendChild(copy);
+  var p = document.querySelector("body > .target");
+  if (!p || p.textContent !== "v") return "clone not inserted";
+  return [c.childNodes.length, t.shadowRootMode === "", t.shadowRootSlotAssignment].join();
+})()"#,
+    );
+    assert_eq!(r, "1,true,named");
+}
+
+#[test]
+fn style_element_disabled_toggles_its_sheet() {
+    let (mut agent, realm) = window(
+        "<!doctype html><style id=s>span { display: block }</style><body><span id=x>a</span></body>",
+    );
+    let r = run(
+        &mut agent,
+        realm,
+        r#"(function () {
+  var s = document.getElementById("s");
+  var x = document.getElementById("x");
+  var out = [s.disabled, getComputedStyle(x).display];
+  s.disabled = true;
+  out.push(s.disabled, s.sheet.disabled, getComputedStyle(x).display);
+  var detached = document.createElement("style");
+  detached.disabled = true;
+  out.push(detached.disabled);
+  return out.join();
+})()"#,
+    );
+    assert_eq!(r, "false,block,true,true,inline,false");
+}

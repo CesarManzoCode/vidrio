@@ -41,6 +41,12 @@ html, body {
   display: block;
 }
 
+/* The 8px default of the body's margin hints; `marginheight`,
+   `marginwidth`, `topmargin`, … override it as presentational hints. */
+body {
+  margin: 8px;
+}
+
 /* §15.3.3 Flow content */
 
 address, blockquote, center, dialog, div, figure, figcaption, footer, form,

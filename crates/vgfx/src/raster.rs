@@ -287,10 +287,13 @@ pub fn rasterize(outline: &Outline, scale: f32, dx: f32, dy: f32) -> Mask {
     };
     let a = to_device(Point::new(x0, y1));
     let b = to_device(Point::new(x1, y0));
-    let left = a.x.floor() as i32;
-    let top = a.y.floor() as i32;
-    let right = b.x.ceil() as i32;
-    let bottom = b.y.ceil() as i32;
+    // Edges within rounding error of a pixel boundary stay on it, so that
+    // they do not add a row or column of no coverage.
+    const EPS: f32 = 1.0 / 1024.0;
+    let left = (a.x + EPS).floor() as i32;
+    let top = (a.y + EPS).floor() as i32;
+    let right = (b.x - EPS).ceil() as i32;
+    let bottom = (b.y - EPS).ceil() as i32;
     let width = (right - left).max(0) as u32;
     let height = (bottom - top).max(0) as u32;
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
