@@ -6,8 +6,9 @@
 //! The loop keeps one FIFO of tasks: picking the oldest runnable task of
 //! any queue is a valid choice of the processing model, and it keeps the
 //! relative order of tasks from different sources the way they were
-//! queued. A task is runnable when it has no document or its document is
-//! fully active; the tasks of a document that was discarded are dropped.
+//! queued. A task is runnable when it has no document, its document is
+//! fully active or it is the internal document of a running worker; the
+//! tasks of a document that was discarded are dropped.
 //!
 //! Rendering opportunities come at 60 Hz of the loop's clock. The clock
 //! is either real time or virtual: a virtual clock only moves when
@@ -510,13 +511,14 @@ fn take_runnable(ua: &UserAgent) -> Option<Task> {
     while i < tasks.len() {
         let runnable = match &tasks[i].document {
             None => true,
-            Some(d) => ua.is_fully_active(d),
+            Some(d) => ua.is_fully_active(d) || ua.workers.runs(d),
         };
         if runnable {
             return tasks.remove(i);
         }
         let discarded = match &tasks[i].document {
-            Some(d) => ua.doc_info(d).is_none_or(|info| info.discarded.get()),
+            Some(d) if ua.doc_info(d).is_none() => !ua.workers.runs(d),
+            Some(d) => ua.doc_info(d).is_some_and(|info| info.discarded.get()),
             None => false,
         };
         if discarded {

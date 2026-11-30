@@ -44,6 +44,8 @@ pub struct WorkerRecord {
     pub name: String,
     /// The worker's realm, once its script was fetched.
     pub realm: Option<Realm>,
+    /// The realm's internal document.
+    pub document: Option<DocRef>,
     /// The closing flag: no more tasks run in the worker.
     pub closing: bool,
 }
@@ -52,6 +54,17 @@ pub struct WorkerRecord {
 #[derive(Default)]
 pub struct Workers {
     pub list: RefCell<Vec<WorkerRecord>>,
+}
+
+impl Workers {
+    /// Whether `doc` is the internal document of a worker that runs: its
+    /// tasks are runnable.
+    pub fn runs(&self, doc: &DocRef) -> bool {
+        self.list
+            .borrow()
+            .iter()
+            .any(|w| !w.closing && w.document.as_ref().is_some_and(|d| Rc::ptr_eq(d, doc)))
+    }
 }
 
 fn index_of(ua: &super::UserAgent, f: impl Fn(&WorkerRecord) -> bool) -> Option<usize> {
@@ -157,6 +170,7 @@ fn construct(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> R {
         url: url.clone(),
         name,
         realm: None,
+        document: None,
         closing: false,
     });
     let origin = doc.borrow().origin.clone();
@@ -241,7 +255,7 @@ fn run_worker(
     };
     let doc: DocRef = Rc::new(RefCell::new(d));
     let secure = crate::bindings::state_of(agent, owner).is_some_and(|s| s.options.secure_context);
-    let Some(realm) = crate::bindings::create_worker_realm(agent, doc, secure) else {
+    let Some(realm) = crate::bindings::create_worker_realm(agent, doc.clone(), secure) else {
         return;
     };
     let Some(state) = crate::bindings::state_of(agent, realm) else {
@@ -251,6 +265,7 @@ fn run_worker(
     let (inside, global) = {
         let mut list = ua.workers.list.borrow_mut();
         list[i].realm = Some(realm);
+        list[i].document = Some(doc);
         (list[i].inside, state.global.get())
     };
     if let Some(g) = global {
@@ -566,6 +581,21 @@ mod tests {
             b.evaluate_to_string(id, "seen"),
             "error:true:Uncaught TypeError: x"
         );
+    }
+
+    #[test]
+    fn fetch_inside_worker() {
+        let mut b = browser();
+        let id = b.open("about:blank").unwrap();
+        b.run_until_idle(Duration::from_secs(5));
+        b.evaluate_to_string(
+            id,
+            "var got = ''; var w = new Worker('data:text/javascript,\
+             fetch(\"data:text/plain,hi\").then(r => r.text()).then(t => postMessage(t))'); \
+             w.onmessage = e => { got = e.data; };",
+        );
+        b.run_until_idle(Duration::from_secs(5));
+        assert_eq!(b.evaluate_to_string(id, "got"), "hi");
     }
 
     #[test]
