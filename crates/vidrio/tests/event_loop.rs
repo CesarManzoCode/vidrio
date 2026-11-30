@@ -382,6 +382,38 @@ window.addEventListener('message', function (e) {
 }
 
 #[test]
+fn removing_iframes_in_their_load_handlers_lets_the_parent_load() {
+    let origin = serve(vec![
+        route(
+            "/parent.html",
+            "text/html; charset=utf-8",
+            r#"<!doctype html><body><script>
+var loaded = 0, done = false;
+for (var i = 0; i < 3; i++) {
+  var f = document.createElement('iframe');
+  f.src = '/child.html';
+  f.onload = function () { loaded++; this.remove(); };
+  document.body.appendChild(f);
+}
+window.onload = function () { done = true; };
+</script>
+"#,
+        ),
+        route("/child.html", "text/html; charset=utf-8", "<p>child"),
+    ]);
+    let mut b = browser();
+    let id = b.open(&format!("{origin}/parent.html")).expect("open");
+    assert!(
+        wait_for(&mut b, id, "done === true"),
+        "the parent's load event never fired"
+    );
+    assert_eq!(
+        b.evaluate_to_string(id, "loaded + ':' + document.readyState"),
+        "3:complete"
+    );
+}
+
+#[test]
 fn meta_elements_reflect_their_attributes() {
     // testharness.js reads `name` and `content` of every <meta> as it loads;
     // a throwing getter left every WPT test without results until timeout.

@@ -781,11 +781,22 @@ pub fn reconcile_iframes(agent: &mut Agent, ua: &UserAgent, doc: &DocRef, info: 
             }
             (false, Some(ctx)) => {
                 discard_context(agent, ua, &ctx);
-                let mut loading = info.loading_iframes.borrow_mut();
-                let before = loading.len();
-                loading.retain(|n| *n != element);
-                if before != loading.len() {
+                let was = {
+                    let mut loading = info.loading_iframes.borrow_mut();
+                    let before = loading.len();
+                    loading.retain(|n| *n != element);
+                    before != loading.len()
+                };
+                if was {
+                    // The document's load no longer waits for it (also
+                    // when it was removed by its own `load` handler).
                     info.load_delay.set(info.load_delay.get().saturating_sub(1));
+                    let d = doc.clone();
+                    super::event_loop::queue_task(
+                        super::TaskSource::DomManipulation,
+                        Some(doc.clone()),
+                        move |agent| super::document::continue_the_end(agent, &d),
+                    );
                 }
             }
             (true, Some(ctx)) => {
