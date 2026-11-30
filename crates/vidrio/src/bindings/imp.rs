@@ -73,17 +73,20 @@ pub fn call(agent: &mut Agent, inv: &mut Invocation) -> R {
     let this_doc = with_this(inv, |n| n.document().cloned());
     // The members of HTML (k3-10) live with the user agent, those of the
     // data APIs (k3-11) in `crate::fetch`.
-    let result = match super::view::call(agent, &state, inv) {
+    let result = match selection_call(agent, &state, inv) {
         Some(r) => r,
-        None => match super::fonts::call(agent, &state, inv) {
+        None => match super::view::call(agent, &state, inv) {
             Some(r) => r,
-            None => match super::cssom::call(agent, &state, inv) {
+            None => match super::fonts::call(agent, &state, inv) {
                 Some(r) => r,
-                None => match crate::fetch::call(agent, &state, inv) {
+                None => match super::cssom::call(agent, &state, inv) {
                     Some(r) => r,
-                    None => match crate::browser::members::call(agent, &state, inv) {
+                    None => match crate::fetch::call(agent, &state, inv) {
                         Some(r) => r,
-                        None => run(agent, &state, inv),
+                        None => match crate::browser::members::call(agent, &state, inv) {
+                            Some(r) => r,
+                            None => run(agent, &state, inv),
+                        },
                     },
                 },
             },
@@ -2408,6 +2411,293 @@ fn move_range(agent: &mut Agent, inv: &Invocation, doc: &DocRef, node: NodeId) -
 }
 
 /// Releases the live range `id` of `doc` when the wrapper `o` dies.
+// ----- Selection API -------------------------------------------------------------------
+
+/// `getSelection()` of `Window` and `Document` and the members of
+/// `Selection` (Selection API §3–§5). Each document of a window has one
+/// selection, kept in the slot `selection` of the global object. It holds
+/// at most one range: the range object itself (slot `range`), so the
+/// mutations of the document update it like any live range. Its direction
+/// (slot `direction`: 0 directionless, 1 forwards, 2 backwards) decides
+/// which boundary point is the anchor.
+fn selection_call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Option<R> {
+    match inv.op {
+        Op::Window_getSelection => Some(get_selection(agent, state, None)),
+        Op::Document_getSelection => {
+            let doc = with_this(inv, |n| match n {
+                Native::Node(d, n) if *n == NodeId::DOCUMENT => Some(d.clone()),
+                _ => None,
+            });
+            Some(match doc {
+                Some(d) => get_selection(agent, state, Some(d)),
+                None => illegal(agent),
+            })
+        }
+        op if op.name().starts_with("Selection_") => Some(selection(agent, state, inv)),
+        _ => None,
+    }
+}
+
+/// The selection of the window's document; `null` for a document that is
+/// not the window's (it has no browsing context).
+fn get_selection(agent: &mut Agent, state: &RealmState, doc: Option<DocRef>) -> R {
+    let Some(window_doc) = state.document() else {
+        return Ok(IdlValue::Null);
+    };
+    if doc.is_some_and(|d| !Rc::ptr_eq(&d, &window_doc)) {
+        return Ok(IdlValue::Null);
+    }
+    let global = state
+        .global
+        .get()
+        .and_then(|g| platform::platform_ref(agent, Value::Object(g)));
+    let Some(global) = global else {
+        return Ok(IdlValue::Null);
+    };
+    if let Some(Value::Object(o)) = global.get().slot("selection") {
+        let same = with_object(agent, o, |n| match n {
+            Native::Selection(d) => Some(Rc::ptr_eq(d, &window_doc)),
+            _ => None,
+        });
+        if same == Some(true) {
+            return Ok(IdlValue::Object(o));
+        }
+    }
+    let o = platform::create(
+        agent,
+        state,
+        ids::Selection,
+        Native::Selection(window_doc),
+        None,
+    );
+    global.get().set_slot("selection", Value::Object(o));
+    Ok(IdlValue::Object(o))
+}
+
+fn selection(agent: &mut Agent, state: &RealmState, inv: &Invocation) -> R {
+    let Some(p) = inv.this.clone() else {
+        return illegal(agent);
+    };
+    let doc = with_this(inv, |n| match n {
+        Native::Selection(d) => Some(d.clone()),
+        _ => None,
+    });
+    let doc = need(agent, doc)?;
+    let range_of = |agent: &Agent, o: Object| {
+        with_object(agent, o, |n| match n {
+            Native::Range(d, id) if Rc::ptr_eq(d, &doc) => Some(*id),
+            _ => None,
+        })
+    };
+    let current = match p.get().slot("range") {
+        Some(Value::Object(o)) => range_of(agent, o).map(|id| (o, id)),
+        _ => None,
+    };
+    let bounds = current.map(|(_, id)| doc.borrow().range(id));
+    let backwards = matches!(p.get().slot("direction"), Some(Value::Number(d)) if d == 2.0);
+    let set = |range: Option<Object>, direction: u8| {
+        p.get()
+            .set_slot("range", range.map_or(Value::Null, Value::Object));
+        p.get()
+            .set_slot("direction", Value::Number(f64::from(direction)));
+    };
+    // A new range from `start` to `end` (in tree order) becomes the
+    // selection's range.
+    let select = |agent: &mut Agent,
+                  start: BoundaryPoint,
+                  end: BoundaryPoint,
+                  direction: u8|
+     -> JsResult<()> {
+        let id = doc.borrow_mut().create_range();
+        let r = doc
+            .borrow_mut()
+            .range_set_start(id, start.node, start.offset);
+        let r = r.and_then(|()| doc.borrow_mut().range_set_end(id, end.node, end.offset));
+        if let Err(e) = r {
+            doc.borrow_mut().release_range(id);
+            return dom(agent, e);
+        }
+        let o = new_range_object(agent, state, &doc, id, None);
+        set(Some(o), direction);
+        Ok(())
+    };
+    // The node argument `i`, if it is in the selection's document.
+    let in_document = |agent: &mut Agent, i: usize| -> JsResult<Option<NodeId>> {
+        let (d, n) = arg_node(agent, inv, i)?;
+        Ok((Rc::ptr_eq(&d, &doc) && d.borrow().root(n) == NodeId::DOCUMENT).then_some(n))
+    };
+    let check_point = |agent: &mut Agent, n: NodeId, offset: usize| -> JsResult<()> {
+        let d = doc.borrow();
+        if d.is_doctype(n) {
+            drop(d);
+            return dom(agent, DomException::InvalidNodeTypeError);
+        }
+        if offset > d.length(n) {
+            drop(d);
+            return dom(agent, DomException::IndexSizeError);
+        }
+        Ok(())
+    };
+    let (anchor, focus) = match bounds {
+        Some(r) if backwards => (Some(r.end), Some(r.start)),
+        Some(r) => (Some(r.start), Some(r.end)),
+        None => (None, None),
+    };
+    Ok(match inv.op {
+        Op::Selection_get_anchorNode => wrap_opt(agent, &doc, anchor.map(|b| b.node)),
+        Op::Selection_get_anchorOffset => IdlValue::Int(anchor.map_or(0, |b| b.offset as i64)),
+        Op::Selection_get_focusNode => wrap_opt(agent, &doc, focus.map(|b| b.node)),
+        Op::Selection_get_focusOffset => IdlValue::Int(focus.map_or(0, |b| b.offset as i64)),
+        Op::Selection_get_isCollapsed => IdlValue::Bool(bounds.is_none_or(|r| r.start == r.end)),
+        Op::Selection_get_rangeCount => IdlValue::Int(i64::from(bounds.is_some())),
+        Op::Selection_get_type => string(match bounds {
+            None => "None",
+            Some(r) if r.start == r.end => "Caret",
+            Some(_) => "Range",
+        }),
+        Op::Selection_get_direction => string(match (bounds, p.get().slot("direction")) {
+            (Some(r), Some(Value::Number(d))) if r.start != r.end && d == 1.0 => "forward",
+            (Some(r), Some(Value::Number(d))) if r.start != r.end && d == 2.0 => "backward",
+            _ => "none",
+        }),
+        Op::Selection_getRangeAt => match current {
+            Some((o, _)) if inv.u32(0) == 0 => IdlValue::Object(o),
+            _ => return dom(agent, DomException::IndexSizeError),
+        },
+        Op::Selection_addRange => {
+            let Some((o, id)) = inv
+                .object(0)
+                .and_then(|o| range_of(agent, o).map(|id| (o, id)))
+            else {
+                return Ok(IdlValue::Undefined);
+            };
+            if current.is_none() && doc.borrow().range_root(id) == NodeId::DOCUMENT {
+                set(Some(o), 0);
+            }
+            IdlValue::Undefined
+        }
+        Op::Selection_removeRange => match current {
+            Some((o, _)) if inv.object(0) == Some(o) => {
+                set(None, 0);
+                IdlValue::Undefined
+            }
+            _ => return dom(agent, DomException::NotFoundError),
+        },
+        Op::Selection_removeAllRanges | Op::Selection_empty => {
+            set(None, 0);
+            IdlValue::Undefined
+        }
+        Op::Selection_collapse | Op::Selection_setPosition => {
+            if inv.object(0).is_none() {
+                set(None, 0);
+                return Ok(IdlValue::Undefined);
+            }
+            let (_, n) = arg_node(agent, inv, 0)?;
+            let offset = inv.usize(1);
+            check_point(agent, n, offset)?;
+            if let Some(n) = in_document(agent, 0)? {
+                let b = BoundaryPoint::new(n, offset);
+                select(agent, b, b, 1)?;
+            }
+            IdlValue::Undefined
+        }
+        Op::Selection_collapseToStart | Op::Selection_collapseToEnd => {
+            let Some(r) = bounds else {
+                return dom(agent, DomException::InvalidStateError);
+            };
+            let b = if inv.op == Op::Selection_collapseToStart {
+                r.start
+            } else {
+                r.end
+            };
+            select(agent, b, b, 1)?;
+            IdlValue::Undefined
+        }
+        Op::Selection_extend => {
+            let Some(n) = in_document(agent, 0)? else {
+                return Ok(IdlValue::Undefined);
+            };
+            let Some(a) = anchor else {
+                return dom(agent, DomException::InvalidStateError);
+            };
+            let offset = inv.usize(1);
+            check_point(agent, n, offset)?;
+            let f = BoundaryPoint::new(n, offset);
+            if doc.borrow().boundary_point_order(a, f) == std::cmp::Ordering::Greater {
+                select(agent, f, a, 2)?;
+            } else {
+                select(agent, a, f, 1)?;
+            }
+            IdlValue::Undefined
+        }
+        Op::Selection_setBaseAndExtent => {
+            let (_, an) = arg_node(agent, inv, 0)?;
+            let (_, fnode) = arg_node(agent, inv, 2)?;
+            let (ao, fo) = (inv.usize(1), inv.usize(3));
+            check_point(agent, an, ao)?;
+            check_point(agent, fnode, fo)?;
+            let (Some(an), Some(fnode)) = (in_document(agent, 0)?, in_document(agent, 2)?) else {
+                return Ok(IdlValue::Undefined);
+            };
+            let (a, f) = (BoundaryPoint::new(an, ao), BoundaryPoint::new(fnode, fo));
+            if doc.borrow().boundary_point_order(a, f) == std::cmp::Ordering::Greater {
+                select(agent, f, a, 2)?;
+            } else {
+                select(agent, a, f, 1)?;
+            }
+            IdlValue::Undefined
+        }
+        Op::Selection_selectAllChildren => {
+            let (_, n) = arg_node(agent, inv, 0)?;
+            if doc.borrow().is_doctype(n) {
+                return dom(agent, DomException::InvalidNodeTypeError);
+            }
+            if let Some(n) = in_document(agent, 0)? {
+                let count = doc.borrow().children(n).count();
+                select(
+                    agent,
+                    BoundaryPoint::new(n, 0),
+                    BoundaryPoint::new(n, count),
+                    1,
+                )?;
+            }
+            IdlValue::Undefined
+        }
+        Op::Selection_modify => IdlValue::Undefined,
+        Op::Selection_deleteFromDocument => {
+            if let Some((_, id)) = current {
+                let r = doc.borrow_mut().range_delete_contents(id);
+                ok(agent, r)?;
+            }
+            IdlValue::Undefined
+        }
+        Op::Selection_containsNode => {
+            let (d, n) = arg_node(agent, inv, 0)?;
+            let Some(r) = bounds.filter(|_| Rc::ptr_eq(&d, &doc)) else {
+                return Ok(IdlValue::Bool(false));
+            };
+            let d = doc.borrow();
+            if d.root(n) != d.root(r.start.node) {
+                return Ok(IdlValue::Bool(false));
+            }
+            let (first, last) = (BoundaryPoint::new(n, 0), BoundaryPoint::new(n, d.length(n)));
+            use std::cmp::Ordering::Greater;
+            let contained = if inv.bool(1) {
+                d.boundary_point_order(r.start, last) != Greater
+                    && d.boundary_point_order(first, r.end) != Greater
+            } else {
+                d.boundary_point_order(r.start, first) != Greater
+                    && d.boundary_point_order(last, r.end) != Greater
+            };
+            IdlValue::Bool(contained)
+        }
+        Op::Selection_stringifier => {
+            string(current.map_or(String::new(), |(_, id)| doc.borrow().range_to_string(id)))
+        }
+        op => return not_implemented(agent, op),
+    })
+}
+
 fn release_range_on_death(agent: &mut Agent, o: Object, doc: &DocRef, id: RangeId) {
     let weak = Rc::downgrade(doc);
     agent.heap.add_finalizer(

@@ -13,6 +13,7 @@
 //! that resumes it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
 use vjs::Agent;
@@ -95,6 +96,9 @@ pub struct DocInfo {
     pub current_script: Cell<Option<NodeId>>,
     /// The pending parsing-blocking script.
     pub pending_parsing_blocking: Cell<Option<ScriptId>>,
+    /// The `script` elements of an XML document that the XML parser has
+    /// not prepared yet, in tree order; `None` when that is not going on.
+    pub xml_scripts: RefCell<Option<VecDeque<NodeId>>>,
     /// The list of scripts that will execute when the document has
     /// finished parsing.
     pub defer_scripts: RefCell<Vec<ScriptId>>,
@@ -140,6 +144,7 @@ impl DocInfo {
             throw_on_dynamic_markup_insertion: Cell::new(0),
             current_script: Cell::new(None),
             pending_parsing_blocking: Cell::new(None),
+            xml_scripts: RefCell::new(None),
             defer_scripts: RefCell::new(Vec::new()),
             in_order_scripts: RefCell::new(Vec::new()),
             asap_scripts: RefCell::new(Vec::new()),
@@ -329,6 +334,11 @@ pub fn run_parser(agent: &mut Agent, doc: &DocRef) {
         return;
     }
     info.parsing.set(true);
+    if info.xml_scripts.borrow().is_some() {
+        run_xml_scripts(agent, doc, &info);
+        info.parsing.set(false);
+        return;
+    }
     loop {
         let Some(parser) = info.active_parser() else {
             break;
@@ -369,6 +379,46 @@ pub fn run_parser(agent: &mut Agent, doc: &DocRef) {
         }
     }
     info.parsing.set(false);
+}
+
+/// Prepares the `script` elements of an XML document in tree order as
+/// the XML parser would at each end tag (HTML §13.3): a classic script
+/// with `src` and without `async` or `defer` becomes the pending
+/// parsing-blocking script and the next ones wait for it. "The end" runs
+/// after the last one.
+fn run_xml_scripts(agent: &mut Agent, doc: &DocRef, info: &DocInfo) {
+    let Some(ua) = super::ua() else {
+        return;
+    };
+    loop {
+        if info.discarded.get() {
+            return;
+        }
+        if let Some(id) = info.pending_parsing_blocking.get() {
+            if !super::script::is_ready(&ua, id) || crate::css::sheets::has_blocking(doc) {
+                return;
+            }
+            info.pending_parsing_blocking.set(None);
+            super::script::execute_script_element(agent, id);
+            process_html_changes(agent, doc);
+            continue;
+        }
+        let next = info
+            .xml_scripts
+            .borrow_mut()
+            .as_mut()
+            .and_then(|q| q.pop_front());
+        let Some(element) = next else {
+            *info.xml_scripts.borrow_mut() = None;
+            the_end(agent, doc, info);
+            return;
+        };
+        if agent.running_context().is_none() {
+            super::event_loop::perform_microtask_checkpoint(agent);
+        }
+        super::script::prepare_script(agent, doc, element);
+        process_html_changes(agent, doc);
+    }
 }
 
 /// The handling of a `script` end tag in the "text" insertion mode: the

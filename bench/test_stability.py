@@ -53,6 +53,16 @@ class Differences(unittest.TestCase):
             [("/dom/x.html", None, "OK", "TIMEOUT"), ("/dom/x.html", "a", "PASS", stability.MISSING)],
         )
 
+    def test_listed_test_covers_its_subtests(self):
+        base, other = run(), run()
+        base["results"][0]["status"] = "TIMEOUT"
+        other["results"][0] = {"test": "/dom/t0.html", "status": "CRASH", "subtests": []}
+        status, lines = stability.check(base, other, flaky(("/dom/t0.html", None)), "dom")
+        self.assertEqual(status, 0)
+        self.assertEqual(lines[1], f"flaky  /dom/t0.html :: a  PASS -> {stability.MISSING}")
+        status, _ = stability.check(base, other, flaky(("/dom/t0.html", "a")), "dom")
+        self.assertEqual(status, 1)
+
     def test_list_over_cap_fails(self):
         # 400 tests: the cap is 2 entries; three listed differences exceed it.
         entries = [(f"/dom/t{i}.html", "a") for i in (1, 2, 3)]

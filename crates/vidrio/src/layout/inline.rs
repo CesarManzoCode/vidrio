@@ -1366,6 +1366,7 @@ fn build_line(
     }
 
     // Visual order (UAX #9 L2) and positions.
+    edge_levels(&mut pieces, base);
     let levels: Vec<u8> = pieces.iter().map(|pc| pc.level).collect();
     let order: Vec<usize> = if levels.iter().any(|l| l % 2 == 1) {
         bidi::visual_order(&levels)
@@ -1708,6 +1709,35 @@ fn build_line(
         frag: Some(line),
         height: h,
         oofs,
+    }
+}
+
+/// Gives box edges and out-of-flow anchors the lower level of the content
+/// around them (the paragraph level if there is none), so that inline box
+/// boundaries do not split runs of a higher level (UAX #9 X9; CSS 2 §9.10:
+/// a box without `unicode-bidi` does not change the reordering).
+/// `place_edges` puts the edges on the sides of their box afterwards.
+fn edge_levels(pieces: &mut [Piece], base: u8) {
+    let content = |pc: &Piece| !matches!(pc.kind, PieceKind::Edge { .. } | PieceKind::Anchor(_));
+    let mut before = vec![None; pieces.len()];
+    let mut prev = None;
+    for (k, pc) in pieces.iter().enumerate() {
+        before[k] = prev;
+        if content(pc) {
+            prev = Some(pc.level);
+        }
+    }
+    let mut next = None;
+    for k in (0..pieces.len()).rev() {
+        if content(&pieces[k]) {
+            next = Some(pieces[k].level);
+            continue;
+        }
+        pieces[k].level = match (before[k], next) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => base,
+        };
     }
 }
 

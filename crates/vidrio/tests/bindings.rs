@@ -544,3 +544,47 @@ fn range_boundaries_move_to_another_document() {
     );
     assert_eq!(r, "ok");
 }
+
+#[test]
+fn selection_holds_a_live_range() {
+    let (mut agent, realm) = window(PAGE);
+    let r = run(
+        &mut agent,
+        realm,
+        r#"(function () {
+  var s = getSelection();
+  if (s !== document.getSelection() || !(s instanceof Selection)) return "same object";
+  if (document.implementation.createHTMLDocument("x").getSelection() !== null) return "no context";
+  if (s.rangeCount !== 0 || s.type !== "None" || s.anchorNode !== null) return "empty";
+  var t = document.createTextNode("hello");
+  document.body.appendChild(t);
+  var range = document.createRange();
+  range.setStart(t, 1);
+  range.setEnd(t, 4);
+  s.addRange(range);
+  if (s.rangeCount !== 1 || s.getRangeAt(0) !== range || s.type !== "Range") return "added";
+  if (String(s) !== "ell" || s.direction !== "none") return "text " + s;
+  s.addRange(document.createRange());
+  if (s.getRangeAt(0) !== range) return "second range";
+  t.deleteData(0, 2);
+  if (s.anchorOffset !== 0 || s.focusOffset !== 2) return "mutation " + s.anchorOffset + s.focusOffset;
+  s.setBaseAndExtent(t, 3, t, 1);
+  if (s.anchorOffset !== 3 || s.focusOffset !== 1 || s.direction !== "backward") return "backward";
+  if (s.getRangeAt(0).startOffset !== 1) return "range order";
+  s.collapseToStart();
+  if (!s.isCollapsed || s.type !== "Caret" || s.anchorOffset !== 1) return "collapse";
+  try { s.getRangeAt(1); return "no IndexSizeError"; }
+  catch (e) { if (e.name !== "IndexSizeError") return "getRangeAt threw " + e.name; }
+  try { s.removeRange(range); return "no NotFoundError"; }
+  catch (e) { if (e.name !== "NotFoundError") return "removeRange threw " + e.name; }
+  s.selectAllChildren(document.body);
+  if (!s.containsNode(t) || s.focusNode !== document.body) return "all children";
+  s.removeAllRanges();
+  if (s.rangeCount !== 0) return "removed";
+  try { s.collapseToEnd(); return "no InvalidStateError"; }
+  catch (e) { if (e.name !== "InvalidStateError") return "collapseToEnd threw " + e.name; }
+  return "ok";
+})()"#,
+    );
+    assert_eq!(r, "ok");
+}

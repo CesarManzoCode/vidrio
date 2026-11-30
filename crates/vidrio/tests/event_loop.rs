@@ -235,6 +235,48 @@ window.addEventListener('load', function () { log.push('load:' + document.readyS
 }
 
 #[test]
+fn xhtml_scripts_run_in_tree_order() {
+    let origin = serve(vec![
+        route(
+            "/page.xhtml",
+            "application/xhtml+xml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head>
+<script>var log = ['inline-1'];
+document.addEventListener('DOMContentLoaded', function () { log.push('DOMContentLoaded'); });
+window.addEventListener('load', function () { log.push('load'); });</script>
+<script src="/slow.js"/>
+<script>log.push('inline-2:' + typeof slow);</script>
+<script defer="" src="/defer.js"/>
+<script src="/fast.js"/>
+<script>log.push('inline-3:' + document.readyState);</script>
+</head><body/></html>"#,
+        ),
+        Route {
+            path: "/slow.js",
+            content_type: "text/javascript",
+            body: "var slow = 1; log.push('slow');",
+            delay_ms: 300,
+        },
+        route("/fast.js", "text/javascript", "log.push('fast');"),
+        route("/defer.js", "text/javascript", "log.push('defer');"),
+    ]);
+    let mut b = browser();
+    let id = b.open(&format!("{origin}/page.xhtml")).expect("open");
+    assert!(
+        wait_for(
+            &mut b,
+            id,
+            "typeof log === 'object' && log.indexOf('load') >= 0"
+        ),
+        "the document never loaded"
+    );
+    assert_eq!(
+        b.evaluate_to_string(id, "log.join(',')"),
+        "inline-1,slow,inline-2:number,fast,inline-3:loading,defer,DOMContentLoaded,load"
+    );
+}
+
+#[test]
 fn document_write_while_parsing() {
     let origin = serve(vec![
         route(

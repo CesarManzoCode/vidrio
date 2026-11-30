@@ -25,6 +25,9 @@ En esta PC, con web-platform-tests `77787fe5fe23`, test262 `9ae074624e2d`, Firef
 ### Corregido en K5
 
 - **vjs:** `Temporal.PlainYearMonth.prototype.add` y `subtract` parten del primer día del mes y rechazan con `RangeError` las semanas, los días y las unidades de tiempo; el texto de `eval` conserva los sustitutos UTF-16 sueltos en cadenas, plantillas y expresiones regulares.
+- **Bidi:** los bordes de una caja inline ya no parten los tramos de nivel más alto al reordenar: en un párrafo de derecha a izquierda, un texto de izquierda a derecha con una caja inline dentro conserva su orden lógico.
+- **XHTML:** los `script` de un documento XML corren en orden de árbol y un script externo bloquea a los siguientes, como en el parser; antes los scripts en línea corrían antes que `testharness.js` y las pruebas `.xhtml`, `.xht` y `.svg` terminaban en `TIMEOUT`.
+- **Selection API:** `getSelection()` de `Window` y `Document` y la interfaz `Selection`, con un solo rango vivo que siguen las mutaciones del documento.
 
 ## Historia de 0.1.0 por fase
 

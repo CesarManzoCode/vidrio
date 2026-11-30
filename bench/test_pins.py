@@ -445,9 +445,18 @@ class FetchWptEnvTest(unittest.TestCase):
 
 
 class PublishedListsTest(unittest.TestCase):
-    def test_lists_start_empty(self):
-        for name in ("excluded.json", "flaky.json"):
-            self.assertEqual(json.loads((BENCH / name).read_text()), {"tests": []})
+    def test_excluded_list_is_empty(self):
+        self.assertEqual(json.loads((BENCH / "excluded.json").read_text()), {"tests": []})
+
+    def test_flaky_entries_record_two_statuses(self):
+        # vault/CONTRACT.md §5.7: each entry names a test of a wptreport and
+        # the two different statuses observed in two runs.
+        for entry in json.loads((BENCH / "flaky.json").read_text())["tests"]:
+            self.assertEqual(set(entry), {"test", "subtest", "statuses"})
+            self.assertTrue(entry["test"].startswith("/"))
+            self.assertIsInstance(entry["subtest"], (str, type(None)))
+            self.assertEqual(len(entry["statuses"]), 2)
+            self.assertNotEqual(entry["statuses"][0], entry["statuses"][1])
 
     def test_pins_cover_contract_pieces(self):
         pins = json.loads((BENCH / "pins.json").read_text())

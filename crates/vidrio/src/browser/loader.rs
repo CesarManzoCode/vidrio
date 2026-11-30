@@ -955,14 +955,15 @@ impl DocumentLoad {
 }
 
 /// Parses the body of an XML document with the XML parser of
-/// [`crate::xml`] and runs "the end". The parser's tree changes go through
-/// [`document::process_html_changes`] at the end, so the `script` elements
-/// of an XHTML document run once the whole document is parsed
-/// (LIMITATIONS.md). A not-well-formed document shows the parser's error
-/// instead (XML §5.1).
+/// [`crate::xml`], then prepares its `script` elements in tree order as
+/// parser-inserted scripts (each external classic script blocks the next
+/// ones) and runs "the end" after them. The parser's tree changes go
+/// through [`document::process_html_changes`] at the end, so the scripts
+/// see the whole document (LIMITATIONS.md). A not-well-formed document
+/// shows the parser's error instead (XML §5.1).
 fn load_xml_document(agent: &mut Agent, doc: &DocRef, bytes: &[u8], content_type: Option<&str>) {
     let text = crate::xml::decode(bytes, content_type);
-    {
+    let scripts = {
         let mut d = doc.borrow_mut();
         d.encoding = text.1;
         // One tree change per child of the document, not one per node.
@@ -972,19 +973,32 @@ fn load_xml_document(agent: &mut Agent, doc: &DocRef, bytes: &[u8], content_type
             crate::xml::replace_with_error(&mut d, &e);
         }
         d.html_tracking = tracking;
+        let scripts: Vec<NodeId> = d
+            .inclusive_descendants(NodeId::DOCUMENT)
+            .into_iter()
+            .filter(|&n| d.is_html_element(n, "script"))
+            .collect();
+        for &n in &scripts {
+            if let Some(e) = d.element_mut(n) {
+                e.script.parser_inserted = true;
+            }
+        }
         if tracking {
             let children: Vec<NodeId> = d.children(NodeId::DOCUMENT).collect();
             d.html_changes
                 .extend(children.into_iter().map(crate::dom::HtmlChange::Inserted));
         }
-    }
-    document::process_html_changes(agent, doc);
+        scripts
+    };
     let Some(ua) = super::ua() else {
         return;
     };
-    if let Some(info) = ua.doc_info(doc) {
-        document::the_end(agent, doc, &info);
-    }
+    let Some(info) = ua.doc_info(doc) else {
+        return;
+    };
+    *info.xml_scripts.borrow_mut() = Some(scripts.into());
+    document::process_html_changes(agent, doc);
+    document::run_parser(agent, doc);
 }
 
 /// The body kind of a response with `Content-Type` `content_type`.

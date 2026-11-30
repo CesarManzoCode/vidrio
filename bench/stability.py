@@ -6,8 +6,9 @@
 Compares bench/results/wpt/P/<KEY>/<SLUG>.json of the base run with the one
 of <KEY>-r2 (KEY as bench/wptrun.py builds it) by (test, subtest): subtest
 null stands for the status of the test itself. Prints every difference,
-marked "flaky" if bench/flaky.json lists that (test, subtest) and "NEW"
-otherwise. Exits 0 only if every difference is listed and the entries of
+marked "flaky" if bench/flaky.json lists that (test, subtest), or the test
+with subtest null (an unstable test status also changes its subtests), and
+"NEW" otherwise. Exits 0 only if every difference is listed and the entries of
 bench/flaky.json under D are at most 0.5% of the tests of D (the tests in
 either report); 1 otherwise, also when a report is missing.
 """
@@ -77,7 +78,7 @@ def check(base, other, flaky, directory):
     lines = []
     unlisted = 0
     for test, subtest, first, second in differences(base, other):
-        mark = "flaky" if (test, subtest) in listed else "NEW"
+        mark = "flaky" if (test, subtest) in listed or (test, None) in listed else "NEW"
         unlisted += mark == "NEW"
         name = test if subtest is None else f"{test} :: {subtest}"
         lines.append(f"{mark}  {name}  {first} -> {second}")

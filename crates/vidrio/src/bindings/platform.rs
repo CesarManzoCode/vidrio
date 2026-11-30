@@ -63,6 +63,9 @@ pub enum Native {
     InlineStyle(DocRef, NodeId),
     Range(DocRef, RangeId),
     StaticRange(DocRef, StaticRange),
+    /// The selection of a document (Selection API); its range object is
+    /// in the slot `range`.
+    Selection(DocRef),
     NodeIterator(DocRef, IteratorId),
     TreeWalker(DocRef, WalkerRef),
     MutationObserver(Rc<ObserverRef>),
@@ -102,6 +105,7 @@ impl Native {
             | Native::InlineStyle(d, _)
             | Native::Range(d, _)
             | Native::StaticRange(d, _)
+            | Native::Selection(d)
             | Native::NodeIterator(d, _)
             | Native::TreeWalker(d, _)
             | Native::MutationRecord(d, _)
