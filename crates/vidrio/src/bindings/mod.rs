@@ -60,6 +60,9 @@ pub use value::{Dict, IdlValue, Invocation};
 pub struct WindowOptions {
     /// The realm is a secure context: `[SecureContext]` members exist.
     pub secure_context: bool,
+    /// The realm is a dedicated worker's: its global is a
+    /// `DedicatedWorkerGlobalScope` and it exposes the worker interfaces.
+    pub worker: bool,
 }
 
 /// Values the DOM holds as [`HostRef`]s (callbacks, abort reasons,
@@ -316,6 +319,34 @@ pub fn create_window_realm_with(
     install::install_window(agent, &state);
     wrappers::activate_document(agent, &document, realm);
     realm
+}
+
+/// Creates a dedicated worker realm: a `DedicatedWorkerGlobalScope`
+/// global with every interface exposed in workers. `document` is an
+/// internal document that no browsing context shows, with the worker's
+/// URL and origin; the realm's event targets and abort signals live in it.
+pub fn create_worker_realm(
+    agent: &mut Agent,
+    document: DocRef,
+    secure_context: bool,
+) -> Option<Realm> {
+    let iface = generated::interface_by_name("DedicatedWorkerGlobalScope")?;
+    let realm = agent.create_realm();
+    let options = WindowOptions {
+        secure_context,
+        worker: true,
+    };
+    let state = Rc::new(RealmState::new(realm, options));
+    STATES.with(|s| {
+        let mut s = s.borrow_mut();
+        s.retain(|w| w.strong_count() > 0);
+        s.push(Rc::downgrade(&state));
+    });
+    agent.heap.realm_mut(realm).host_defined = Some(state.clone() as Rc<dyn Trace>);
+    *state.document.borrow_mut() = Some(document.clone());
+    install::install_global(agent, &state, iface);
+    wrappers::activate_document(agent, &document, realm);
+    Some(realm)
 }
 
 /// Discards the window's document: its wrappers stop being roots (the

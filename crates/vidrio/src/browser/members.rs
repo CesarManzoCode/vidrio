@@ -80,6 +80,11 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         }
         "DOMStringMap" => string_map(agent, inv, member),
         "MessageChannel" => message_channel(agent, state, inv, member),
+        "Worker" => super::worker::worker(agent, state, inv, member),
+        "WorkerGlobalScope" | "DedicatedWorkerGlobalScope" => {
+            super::worker::global_scope(agent, state, inv, member)
+        }
+        "WorkerLocation" => location(agent, state, inv, member),
         "MessagePort" => message_port(agent, inv, member),
         "MessageEvent"
         | "ErrorEvent"
@@ -336,6 +341,15 @@ fn window(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation, member: &
 /// The objects of a `sequence<object>` value.
 fn sequence_values(v: &IdlValue) -> Vec<Value> {
     v.as_seq().iter().map(IdlValue::as_value).collect()
+}
+
+/// The transfer list of `postMessage(message, transfer)` or of
+/// `postMessage(message, options)`.
+pub fn transfer_of(v: &IdlValue) -> Vec<Value> {
+    match v {
+        IdlValue::Dictionary(d) => d.get("transfer").map(sequence_values).unwrap_or_default(),
+        v => sequence_values(v),
+    }
 }
 
 fn animation_frames(
@@ -1386,12 +1400,7 @@ fn message_port(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> 
     Some(match member {
         "postMessage" => (|| {
             let message = to_js_any(agent, inv.arg(0))?;
-            let transfer = match inv.arg(1) {
-                IdlValue::Dictionary(d) => {
-                    d.get("transfer").map(sequence_values).unwrap_or_default()
-                }
-                v => sequence_values(v),
-            };
+            let transfer = transfer_of(inv.arg(1));
             super::messaging::port_post_message(agent, this, message, &transfer)?;
             Ok(IdlValue::Undefined)
         })(),

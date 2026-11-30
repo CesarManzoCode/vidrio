@@ -195,6 +195,7 @@ pub fn install_document(
         doc.clone(),
         WindowOptions {
             secure_context: secure,
+            worker: false,
         },
         Some(ctx.proxy),
         Some(ctx.id),
@@ -595,6 +596,7 @@ fn discard_window(agent: &mut Agent, ua: &UserAgent, ctx: &BrowsingContext, w: &
         info.context.set(None);
     }
     super::event_loop::clear_timers_of(ua, w.realm);
+    super::worker::owner_discarded(ua, w.realm);
     super::messaging::window_discarded(ua, w.realm);
     crate::bindings::discard_document(agent, w.realm);
     let mut slot = ctx.window.borrow_mut();

@@ -108,7 +108,9 @@ pub fn report_exception(agent: &mut Agent, state: &Rc<RealmState>, value: Value)
     };
     agent.heap.remove_root_set(root);
     state.html.error_reporting.set(false);
-    if not_canceled {
+    if not_canceled && state.options.worker {
+        super::worker::report_to_owner(agent, state.realm, message, filename, line, column);
+    } else if not_canceled {
         eprintln!("{message}");
     }
 }

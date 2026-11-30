@@ -121,17 +121,26 @@ pub fn window_interface() -> Id {
 /// Creates the realm's global object and installs every interface,
 /// namespace and global member.
 pub fn install_window(agent: &mut Agent, state: &Rc<RealmState>) {
+    install_global(agent, state, window_interface());
+}
+
+/// [`install_window`] for the global interface `global_iface` (`Window`,
+/// or `DedicatedWorkerGlobalScope` in a worker realm).
+pub fn install_global(agent: &mut Agent, state: &Rc<RealmState>, global_iface: Id) {
     let realm = state.realm;
     agent.push_context(ExecutionContext {
         realm,
         function: None,
         script_or_module: None,
     });
-    let window = window_interface();
     let object_proto = intrinsic(agent, realm, Intrinsic::ObjectPrototype);
     let global = agent.heap.create_object(
         Some(object_proto),
-        ObjectKind::Host(Rc::new(PlatformObject::new(window, realm, Native::Window))),
+        ObjectKind::Host(Rc::new(PlatformObject::new(
+            global_iface,
+            realm,
+            Native::Window,
+        ))),
     );
     state.global.set(Some(global));
     agent.set_realm_global_object(realm, Some(global), state.html.proxy.get());
@@ -141,8 +150,8 @@ pub fn install_window(agent: &mut Agent, state: &Rc<RealmState>) {
     for id in 0..INTERFACES.len() {
         ensure_interface(agent, state, id as Id);
     }
-    if let Some(p) = state.proto(window) {
-        if INTERFACES[window as usize].global {
+    if let Some(p) = state.proto(global_iface) {
+        if INTERFACES[global_iface as usize].global && !state.options.worker {
             if let Some(parent) = agent.heap.object(p).proto() {
                 let named = crate::browser::window::create_window_properties(agent, realm, parent);
                 agent.heap.set_proto(p, Some(named));
@@ -150,8 +159,17 @@ pub fn install_window(agent: &mut Agent, state: &Rc<RealmState>) {
         }
         agent.heap.set_proto(global, Some(p));
     }
-    define_instance_members(agent, state, global, window, true);
+    define_instance_members(agent, state, global, global_iface, true);
     agent.pop_context();
+}
+
+/// Whether the realm's global exposes the interface `def`.
+fn exposed(state: &RealmState, def: &super::meta::Interface) -> bool {
+    if state.options.worker {
+        def.exposed_worker
+    } else {
+        def.exposed
+    }
 }
 
 /// Creates the interface object and interface prototype object of `id`
@@ -169,13 +187,13 @@ fn ensure_interface(agent: &mut Agent, state: &RealmState, id: Id) -> Option<Obj
     }
     match def.kind {
         Kind::Namespace => {
-            if def.exposed && state.ctor(id).is_none() {
+            if exposed(state, def) && state.ctor(id).is_none() {
                 install_namespace(agent, state, id, global);
             }
             return None;
         }
         Kind::CallbackInterface => {
-            if def.exposed
+            if exposed(state, def)
                 && !def.constants.is_empty()
                 && !def.no_interface_object
                 && state.ctor(id).is_none()
@@ -324,7 +342,7 @@ fn ensure_interface(agent: &mut Agent, state: &RealmState, id: Id) -> Option<Obj
             true,
         );
     }
-    if def.exposed && !def.no_interface_object {
+    if exposed(state, def) && !def.no_interface_object {
         define_str(
             agent,
             global,
@@ -334,8 +352,10 @@ fn ensure_interface(agent: &mut Agent, state: &RealmState, id: Id) -> Option<Obj
             false,
             true,
         );
-        for alias in def.window_aliases {
-            define_str(agent, global, alias, Value::Object(ctor), true, false, true);
+        if !state.options.worker {
+            for alias in def.window_aliases {
+                define_str(agent, global, alias, Value::Object(ctor), true, false, true);
+            }
         }
     }
     Some(proto)

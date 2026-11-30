@@ -152,6 +152,72 @@ pub fn new_channel(agent: &mut Agent, state: &Rc<RealmState>) -> (Object, Object
     (a, b)
 }
 
+/// The outside and inside ports of a new dedicated worker: the outside
+/// one belongs to the `Worker` object `object` (target `target` of
+/// `realm`) and is enabled; the inside one has no object until the
+/// worker's global exists ([`bind_port`]).
+pub fn entangled_pair(realm: Realm, object: Object, target: u64) -> (PortId, PortId) {
+    let Some(ua) = super::ua() else {
+        return (0, 0);
+    };
+    let mut ports = ua.ports.borrow_mut();
+    let outside = ports.next + 1;
+    let inside = ports.next + 2;
+    ports.next += 2;
+    for (id, other, realm, object) in [
+        (outside, inside, Some(realm), Some(object)),
+        (inside, outside, None, None),
+    ] {
+        ports.ports.insert(
+            id,
+            PortState {
+                entangled: Some(other),
+                realm,
+                object,
+                target,
+                enabled: id == outside,
+                closed: false,
+                queue: VecDeque::new(),
+            },
+        );
+    }
+    (outside, inside)
+}
+
+/// Gives port `id` the object `object` (target `target`) of `realm`.
+pub fn bind_port(id: PortId, realm: Realm, object: Object, target: u64) {
+    let Some(ua) = super::ua() else {
+        return;
+    };
+    if let Some(p) = ua.ports.borrow_mut().ports.get_mut(&id) {
+        p.realm = Some(realm);
+        p.object = Some(object);
+        p.target = target;
+    }
+}
+
+/// Enables the port message queue of port `id`.
+pub fn enable(ua: &UserAgent, id: PortId) {
+    if let Some(p) = ua.ports.borrow_mut().ports.get_mut(&id) {
+        p.enabled = true;
+    }
+    flush(ua, id);
+}
+
+/// Forgets `ids` with their waiting messages (a worker was closed).
+pub fn forget_ports(ua: &UserAgent, ids: &[PortId]) {
+    let mut ports = ua.ports.borrow_mut();
+    for id in ids {
+        if let Some(p) = ports.ports.remove(id) {
+            if let Some(other) = p.entangled {
+                if let Some(o) = ports.ports.get_mut(&other) {
+                    o.entangled = None;
+                }
+            }
+        }
+    }
+}
+
 /// The transfer list of `postMessage(message, transfer)` or of
 /// `postMessage(message, options)`.
 pub fn transfer_list(agent: &mut Agent, v: Value) -> JsResult<Vec<Value>> {
@@ -306,6 +372,12 @@ impl TaskRun for PortMessageTask {
         let Some(state) = crate::bindings::state_of(agent, realm) else {
             return;
         };
+        // The inside port of a worker delivers to the worker's global.
+        let target = if state.global.get() == Some(object) {
+            Target::Window
+        } else {
+            Target::Other(target)
+        };
         let keep = Rc::new(super::window::Roots(vec![Value::Object(object)]));
         let root = agent.heap.add_root_set(keep.clone() as Rc<dyn Trace>);
         match deserialize_with_transfer(agent, realm, &self.message) {
@@ -344,12 +416,12 @@ fn frozen_array(agent: &mut Agent, realm: Realm, items: &[Object]) -> Value {
     })
 }
 
-/// Fires a `MessageEvent` named `type_` at the port with target id
+/// Fires a `MessageEvent` named `type_` at the port with event target
 /// `target` in the window of `state`.
 fn fire_at_port(
     agent: &mut Agent,
     state: &Rc<RealmState>,
-    target: u64,
+    target: Target,
     type_: &str,
     slots: &[(&'static str, Value)],
 ) {
@@ -367,7 +439,7 @@ fn fire_at_port(
         }
     }
     let mut host = crate::bindings::host::JsHost::with_state(agent, doc.clone(), state.clone());
-    dispatch(&doc, &mut host, &ev, Target::Other(target), false);
+    dispatch(&doc, &mut host, &ev, target, false);
     drop(host);
     super::event_loop::clean_up_after_running_script(agent);
 }

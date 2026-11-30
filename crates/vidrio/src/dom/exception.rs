@@ -20,6 +20,7 @@ pub enum DomException {
     TimeoutError,
     SecurityError,
     DataCloneError,
+    NetworkError,
 }
 
 impl DomException {
@@ -42,6 +43,7 @@ impl DomException {
             DomException::TimeoutError => "TimeoutError",
             DomException::SecurityError => "SecurityError",
             DomException::DataCloneError => "DataCloneError",
+            DomException::NetworkError => "NetworkError",
         }
     }
 
@@ -65,6 +67,7 @@ impl DomException {
             DomException::TimeoutError => 23,
             DomException::SecurityError => 18,
             DomException::DataCloneError => 25,
+            DomException::NetworkError => 19,
         }
     }
 }
@@ -109,6 +112,7 @@ mod tests {
         assert_eq!(DomException::SecurityError.code(), 18);
         assert_eq!(DomException::DataCloneError.code(), 25);
         assert_eq!(DomException::DataCloneError.name(), "DataCloneError");
+        assert_eq!(DomException::NetworkError.code(), 19);
         assert_eq!(
             DomError::from(DomException::SyntaxError),
             DomError::Exception(DomException::SyntaxError)

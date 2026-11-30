@@ -7,7 +7,8 @@
 //! `script` elements, module scripts and import maps ([`script`],
 //! [`module`]); error reporting and promise rejection tracking
 //! ([`errors`]); event handler attributes ([`handlers`]); structured
-//! cloning and messaging ([`clone`], [`messaging`]); the members of the
+//! cloning and messaging ([`clone`], [`messaging`]); dedicated workers
+//! ([`worker`]); the members of the
 //! HTML interfaces that the bindings route here ([`members`]).
 //!
 //! Everything runs on the thread that owns the [`Browser`]. The bindings
@@ -33,6 +34,7 @@ pub mod navigable;
 pub mod script;
 pub mod style;
 pub mod window;
+pub mod worker;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -101,6 +103,8 @@ pub struct UserAgent {
     pub next_script: Cell<script::ScriptId>,
     pub modules: RefCell<module::ModuleMaps>,
     pub ports: RefCell<messaging::Ports>,
+    /// The dedicated workers.
+    pub workers: worker::Workers,
     /// The state of the data APIs (k3-11): rooted values, cookies, abort
     /// algorithms.
     pub fetch: crate::fetch::FetchState,
@@ -134,6 +138,7 @@ impl UserAgent {
             next_script: Cell::new(1),
             modules: RefCell::new(module::ModuleMaps::default()),
             ports: RefCell::new(messaging::Ports::default()),
+            workers: worker::Workers::default(),
             fetch: crate::fetch::FetchState::default(),
             options,
         }

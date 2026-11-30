@@ -90,6 +90,7 @@ fn message(e: DomException) -> &'static str {
         DomException::TimeoutError => "The operation timed out.",
         DomException::SecurityError => "The operation is insecure.",
         DomException::DataCloneError => "The object can not be cloned.",
+        DomException::NetworkError => "A network error occurred.",
     }
 }
 

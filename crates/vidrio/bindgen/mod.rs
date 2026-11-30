@@ -519,8 +519,9 @@ impl<'a> Emitter<'a> {
             _ => "Kind::Interface",
         };
         format!(
-            "Interface {{ name: {name:?}, kind: {kind}, parent: {parent}, exposed: {}, secure_context: {iface_secure}, global: {}, no_interface_object: {}, constants: &[{}], attributes: &[{}], operations: &[{}], constructor: {constructor}, legacy_factories: &[{}], window_aliases: &[{}], special: Special {{ indexed_getter: {}, indexed_setter: {}, named_getter: {}, named_setter: {}, named_deleter: {}, index_count: {}, supported_names: {} }}, iterable: {iterable}, stringifier: {stringifier}, legacy_unenumerable_named_properties: {}, legacy_override_builtins: {} }}",
+            "Interface {{ name: {name:?}, kind: {kind}, parent: {parent}, exposed: {}, exposed_worker: {}, secure_context: {iface_secure}, global: {}, no_interface_object: {}, constants: &[{}], attributes: &[{}], operations: &[{}], constructor: {constructor}, legacy_factories: &[{}], window_aliases: &[{}], special: Special {{ indexed_getter: {}, indexed_setter: {}, named_getter: {}, named_setter: {}, named_deleter: {}, index_count: {}, supported_names: {} }}, iterable: {iterable}, stringifier: {stringifier}, legacy_unenumerable_named_properties: {}, legacy_override_builtins: {} }}",
             iface.exposed,
+            iface.exposed_worker,
             has_ext(&iface.ext, "Global"),
             has_ext(&iface.ext, "LegacyNoInterfaceObject"),
             constants.join(", "),
