@@ -321,8 +321,15 @@ impl<'a> Emitter<'a> {
                         Some(ExtValue::Ident(f)) => format!("Some({f:?})"),
                         _ => "None".to_string(),
                     };
+                    // `[Reflect]` reflects the lowercase attribute name,
+                    // `[Reflect=name]` another content attribute.
+                    let reflect = match find_ext(ext, "Reflect").map(|a| &a.value) {
+                        Some(ExtValue::Ident(n) | ExtValue::Str(n)) => format!("Some({n:?})"),
+                        Some(ExtValue::None) => format!("Some({:?})", aname.to_ascii_lowercase()),
+                        _ => "None".to_string(),
+                    };
                     attributes.push(format!(
-                        "Attribute {{ name: {aname:?}, ty: {}, getter: {getter}, setter: {setter}, readonly: {readonly}, is_static: {is_static}, unforgeable: {}, unscopable: {}, secure_context: {}, replaceable: {}, put_forwards: {put_forwards}, same_object: {}, lenient_this: {}, lenient_setter: {} }}",
+                        "Attribute {{ name: {aname:?}, ty: {}, getter: {getter}, setter: {setter}, readonly: {readonly}, is_static: {is_static}, unforgeable: {}, unscopable: {}, secure_context: {}, replaceable: {}, put_forwards: {put_forwards}, reflect: {reflect}, same_object: {}, lenient_this: {}, lenient_setter: {} }}",
                         self.ty(ty),
                         has_ext(ext, "LegacyUnforgeable"),
                         has_ext(ext, "Unscopable"),

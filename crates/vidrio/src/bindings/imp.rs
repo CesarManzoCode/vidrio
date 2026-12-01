@@ -32,7 +32,7 @@ use super::host::{
     set_event_document, signal_wrapper,
 };
 use super::install::proto_from_new_target;
-use super::meta::Id;
+use super::meta::{Id, Ty};
 use super::platform::{self, Native, ObserverRef, implements};
 use super::value::{Dict, IdlValue, Invocation};
 use super::wrappers::{move_wrappers, wrap_node, wrap_node_with};
@@ -70,6 +70,7 @@ type R = JsResult<IdlValue>;
 /// asked for are queued afterwards.
 pub fn call(agent: &mut Agent, inv: &mut Invocation) -> R {
     let state = current_state(agent)?;
+    UNIMPLEMENTED.with(|u| u.set(false));
     let this_doc = with_this(inv, |n| n.document().cloned());
     // The members of HTML (k3-10) live with the user agent, those of the
     // data APIs (k3-11) in `crate::fetch`.
@@ -91,6 +92,12 @@ pub fn call(agent: &mut Agent, inv: &mut Invocation) -> R {
                 },
             },
         },
+    };
+    // A reflected attribute without its own implementation reflects its
+    // content attribute.
+    let result = match result {
+        Err(_) if UNIMPLEMENTED.with(|u| u.get()) => reflect(agent, inv).unwrap_or(result),
+        r => r,
     };
     if let Some(doc) = &this_doc {
         queue_observer_microtask(agent, doc);
@@ -2857,8 +2864,159 @@ fn window(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> R {
 
 // ----- dispatch -----------------------------------------------------------------
 
+thread_local! {
+    /// The member being called had no implementation.
+    static UNIMPLEMENTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn not_implemented<T>(agent: &mut Agent, op: Op) -> JsResult<T> {
+    UNIMPLEMENTED.with(|u| u.set(true));
     agent.type_error(&format!("'{}' is not implemented yet.", op.name()))
+}
+
+/// The rules for parsing integers (HTML §2.3.4.1).
+fn parse_integer(input: &str) -> Option<i64> {
+    let s = input.trim_start_matches(|c| matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' '));
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let digits = s.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let v: i64 = s[..digits].parse().unwrap_or(i64::MAX);
+    Some(if negative { -v } else { v })
+}
+
+/// The reflection of a `[Reflect]` attribute of type `DOMString`,
+/// `boolean`, `long` or `unsigned long` (HTML §2.6.1), and of `hidden`
+/// and `tabIndex`; `None` for other members and types.
+fn reflect(agent: &mut Agent, inv: &Invocation) -> Option<R> {
+    let (doc, n) = with_this(inv, |x| match x {
+        Native::Node(d, n) => Some((d.clone(), *n)),
+        _ => None,
+    })?;
+    match inv.op.name() {
+        // `hidden` (HTML §6.1): `until-found` or a boolean.
+        "HTMLElement_get_hidden" => {
+            let v = doc.borrow().get_attribute(n, "hidden").map(str::to_string);
+            return Some(Ok(match v {
+                Some(v) if v.eq_ignore_ascii_case("until-found") => {
+                    IdlValue::String("until-found".to_string())
+                }
+                v => IdlValue::Bool(v.is_some()),
+            }));
+        }
+        "HTMLElement_set_hidden" => {
+            let value = match inv.arg(0) {
+                IdlValue::String(s) if s.eq_ignore_ascii_case("until-found") => Some("until-found"),
+                IdlValue::String(s) if s.is_empty() => None,
+                IdlValue::Bool(false)
+                | IdlValue::Null
+                | IdlValue::Missing
+                | IdlValue::Undefined => None,
+                IdlValue::Double(d) if *d == 0.0 || d.is_nan() => None,
+                IdlValue::Int(0) | IdlValue::UInt(0) => None,
+                _ => Some(""),
+            };
+            match value {
+                Some(v) => {
+                    let r = doc.borrow_mut().set_attribute_checked(n, "hidden", v);
+                    return Some(ok(agent, r).map(|_| IdlValue::Undefined));
+                }
+                None => {
+                    doc.borrow_mut().remove_attribute_by_name(n, "hidden");
+                    return Some(Ok(IdlValue::Undefined));
+                }
+            }
+        }
+        // `tabIndex` (HTML §6.6.3): 0 by default for the elements that
+        // are focusable by default, -1 otherwise.
+        "HTMLOrSVGOrMathMLElement_get_tabIndex" => {
+            let d = doc.borrow();
+            let parsed = d
+                .get_attribute(n, "tabindex")
+                .and_then(parse_integer)
+                .filter(|v| (-2147483648..=2147483647).contains(v));
+            let focusable = [
+                "a", "area", "button", "frame", "iframe", "input", "object", "select", "textarea",
+            ]
+            .iter()
+            .any(|t| d.is_html_element(n, t))
+                || (d.is_html_element(n, "summary")
+                    && d.parent(n).is_some_and(|p| d.is_html_element(p, "details")));
+            return Some(Ok(IdlValue::Int(parsed.unwrap_or(if focusable {
+                0
+            } else {
+                -1
+            }))));
+        }
+        "HTMLOrSVGOrMathMLElement_set_tabIndex" => {
+            let value = inv.arg(0).as_i64().to_string();
+            let r = doc
+                .borrow_mut()
+                .set_attribute_checked(n, "tabindex", &value);
+            return Some(ok(agent, r).map(|_| IdlValue::Undefined));
+        }
+        _ => {}
+    }
+    let (content, ty, setter) = INTERFACES.iter().find_map(|i| {
+        i.attributes.iter().find_map(|a| {
+            let name = a.reflect?;
+            if a.getter == inv.op {
+                Some((name, a.ty, false))
+            } else if a.setter == Some(inv.op) {
+                Some((name, a.ty, true))
+            } else {
+                None
+            }
+        })
+    })?;
+    if !matches!(
+        ty,
+        Ty::DomString | Ty::Boolean | Ty::Long | Ty::UnsignedLong
+    ) {
+        return None;
+    }
+    if setter {
+        let value = match (ty, inv.arg(0)) {
+            (Ty::Boolean, v) => {
+                if !v.as_bool() {
+                    doc.borrow_mut().remove_attribute_by_name(n, content);
+                    return Some(Ok(IdlValue::Undefined));
+                }
+                String::new()
+            }
+            (Ty::UnsignedLong, v) => {
+                let x = v.as_u64();
+                (if x > 2147483647 { 0 } else { x }).to_string()
+            }
+            (Ty::Long, v) => v.as_i64().to_string(),
+            (_, v) => v.as_str().to_string(),
+        };
+        let r = doc.borrow_mut().set_attribute_checked(n, content, &value);
+        return Some(ok(agent, r).map(|_| IdlValue::Undefined));
+    }
+    let value = doc.borrow().get_attribute(n, content).map(str::to_string);
+    Some(Ok(match ty {
+        Ty::Boolean => IdlValue::Bool(value.is_some()),
+        Ty::Long => IdlValue::Int(
+            value
+                .as_deref()
+                .and_then(parse_integer)
+                .filter(|v| (-2147483648..=2147483647).contains(v))
+                .unwrap_or(0),
+        ),
+        Ty::UnsignedLong => IdlValue::UInt(
+            value
+                .as_deref()
+                .and_then(parse_integer)
+                .filter(|v| (0..=2147483647).contains(v))
+                .unwrap_or(0) as u64,
+        ),
+        _ => IdlValue::String(value.unwrap_or_default()),
+    }))
 }
 
 /// Members handled by name: event handler attributes, empty legacy

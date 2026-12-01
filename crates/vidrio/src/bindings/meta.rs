@@ -180,6 +180,8 @@ pub struct Attribute {
     pub secure_context: bool,
     pub replaceable: bool,
     pub put_forwards: Option<&'static str>,
+    /// The content attribute of `[Reflect]`.
+    pub reflect: Option<&'static str>,
     pub same_object: bool,
     pub lenient_this: bool,
     pub lenient_setter: bool,

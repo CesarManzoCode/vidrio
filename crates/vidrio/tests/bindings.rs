@@ -588,3 +588,20 @@ fn selection_holds_a_live_range() {
     );
     assert_eq!(r, "ok");
 }
+
+#[test]
+fn reflected_attributes_without_their_own_implementation() {
+    let (mut agent, realm) = window(PAGE);
+    let r = run(
+        &mut agent,
+        realm,
+        "var t = document.createElement('template'); var a = document.createElement('a');
+         var out = [t.htmlFor, t.inert, t.tabIndex, a.tabIndex, t.hidden];
+         t.htmlFor = 'x'; t.inert = true; t.autofocus = true; t.tabIndex = 3; t.hidden = 'UNTIL-FOUND';
+         out.push(t.getAttribute('for'), t.getAttribute('inert'), t.autofocus, t.getAttribute('tabindex'), t.hidden);
+         t.setAttribute('tabindex', ' 7x'); t.inert = false; t.hidden = 0;
+         out.push(t.tabIndex, t.hasAttribute('inert'), t.hasAttribute('hidden'));
+         out.join('|')",
+    );
+    assert_eq!(r, "|false|-1|0|false|x||true|3|until-found|7|false|false");
+}
