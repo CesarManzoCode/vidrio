@@ -525,3 +525,18 @@ fn text_modules_import_any_type() {
         "string:plain \"text\"\n\\ \u{1}"
     );
 }
+
+#[test]
+fn event_time_stamps_share_the_origin_of_performance_now() {
+    // In steps of 5 µs (hr-time-3 §4.1).
+    let mut b = browser();
+    let id = b.open("about:blank").expect("about:blank");
+    b.run_until_idle(Duration::from_millis(50));
+    let r = b.evaluate_to_string(
+        id,
+        "var t0 = performance.now(); var e = new MouseEvent('x'); var t1 = performance.now();
+         [e.timeStamp >= t0 - 0.005, e.timeStamp <= t1,
+          Math.abs(Math.round(e.timeStamp * 200) - e.timeStamp * 200) < 1e-6].join()",
+    );
+    assert_eq!(r, "true,true,true");
+}

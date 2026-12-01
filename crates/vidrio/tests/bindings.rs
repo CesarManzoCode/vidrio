@@ -672,3 +672,25 @@ fn svg_elements_and_windowless_bodies_have_their_event_handlers() {
     );
     assert_eq!(r, "true,,true,,true,,true");
 }
+
+#[test]
+fn ui_events_keep_their_init_dictionaries() {
+    let (mut agent, realm) = window(PAGE);
+    let r = run(
+        &mut agent,
+        realm,
+        "var m = new MouseEvent('click', {detail: 7, clientX: 3, ctrlKey: true, button: 2});
+         var k = new KeyboardEvent('keydown', {key: 'a', repeat: true});
+         var u = document.createEvent('UIEvent');
+         u.initUIEvent('x', true, false, null, 4);
+         var w = new WheelEvent('wheel', {deltaY: 1.5});
+         [m instanceof UIEvent, m.detail, m.clientX, m.x, m.ctrlKey, m.shiftKey,
+          m.getModifierState('Control'), m.button, m.relatedTarget, k.key, k.repeat,
+          k.code === '', u.type, u.bubbles, u.detail, w.deltaY, w instanceof MouseEvent,
+          new UIEvent('a', {view: window}).view === window].join()",
+    );
+    assert_eq!(
+        r,
+        "true,7,3,3,true,false,true,2,,a,true,true,x,true,4,1.5,true,true"
+    );
+}

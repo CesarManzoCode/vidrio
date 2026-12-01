@@ -96,6 +96,8 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         | "PopStateEvent"
         | "HashChangeEvent"
         | "BeforeUnloadEvent" => event_attribute(agent, inv, owner, member),
+        "UIEvent" | "MouseEvent" | "WheelEvent" | "KeyboardEvent" | "FocusEvent" | "InputEvent"
+        | "CompositionEvent" | "TextEvent" => ui_event(agent, inv, owner, member),
         _ => None,
     }
 }
@@ -1577,6 +1579,107 @@ fn event_attribute(agent: &mut Agent, inv: &Invocation, owner: &str, member: &st
         return Some(r.map(|()| IdlValue::Undefined));
     }
     None
+}
+
+/// The value of a UI Events attribute that its event was not
+/// initialized with (the defaults of the init dictionaries).
+fn ui_event_default(agent: &mut Agent, owner: &str, attr: &str) -> Value {
+    match attr {
+        "view" | "relatedTarget" => Value::Null,
+        "data" if owner == "InputEvent" => Value::Null,
+        "data" | "key" | "code" | "inputType" => string(agent, ""),
+        "ctrlKey" | "shiftKey" | "altKey" | "metaKey" | "repeat" | "isComposing" | "momentum" => {
+            Value::Boolean(false)
+        }
+        _ => Value::Number(0.0),
+    }
+}
+
+/// `UIEvent` and its subclasses (UI Events, CSSOM View §12.1): the
+/// attributes read the init dictionary kept on the wrapper; the legacy
+/// `init*Event` methods set them.
+fn ui_event(agent: &mut Agent, inv: &Invocation, owner: &str, member: &str) -> Option<R> {
+    let this: &PlatformRef = inv.this.as_ref()?;
+    let slot = |agent: &mut Agent, name: &str| match this.get().slot(name) {
+        Some(v) => v,
+        None => ui_event_default(agent, owner, name),
+    };
+    if let Some(attr) = member.strip_prefix("get_") {
+        // Without layout of the event's position, the page, offset and
+        // `x`/`y` coordinates are the client ones.
+        let attr = match attr {
+            "x" | "pageX" | "offsetX" | "layerX" => "clientX",
+            "y" | "pageY" | "offsetY" | "layerY" => "clientY",
+            a => a,
+        };
+        let v = slot(agent, attr);
+        // A window converts to its `Window`; it reads as its proxy.
+        if let (Value::Object(o), Some(state)) = (v, crate::bindings::current(agent)) {
+            if state.global.get() == Some(o) {
+                return Some(Ok(IdlValue::Any(proxy_of(&state))));
+            }
+        }
+        return Some(Ok(IdlValue::Any(v)));
+    }
+    if member == "getModifierState" {
+        let key = inv.str(0);
+        let name = match key.as_str() {
+            "Control" => "ctrlKey".to_string(),
+            "Shift" => "shiftKey".to_string(),
+            "Alt" => "altKey".to_string(),
+            "Meta" => "metaKey".to_string(),
+            k => format!("modifier{k}"),
+        };
+        let on = matches!(this.get().slot(&name), Some(Value::Boolean(true)));
+        return Some(Ok(IdlValue::Bool(on)));
+    }
+    // The arguments after (type, bubbles, cancelable) of each method.
+    let names: &[&str] = match member {
+        "initUIEvent" => &["view", "detail"],
+        "initMouseEvent" => &[
+            "view",
+            "detail",
+            "screenX",
+            "screenY",
+            "clientX",
+            "clientY",
+            "ctrlKey",
+            "altKey",
+            "shiftKey",
+            "metaKey",
+            "button",
+            "relatedTarget",
+        ],
+        "initKeyboardEvent" => &[
+            "view", "key", "location", "ctrlKey", "altKey", "shiftKey", "metaKey",
+        ],
+        "initCompositionEvent" | "initTextEvent" => &["view", "data"],
+        _ => return None,
+    };
+    let ev = match &*this.get().native.borrow() {
+        Native::Event(e) => Some(e.clone()),
+        _ => None,
+    };
+    if let Some(ev) = ev {
+        if ev.borrow().is_dispatching() {
+            return Some(Ok(IdlValue::Undefined));
+        }
+        ev.borrow_mut()
+            .init_event(&inv.str(0), inv.bool(1), inv.bool(2));
+    }
+    let r = (|| -> JsResult<()> {
+        for (i, name) in names.iter().enumerate() {
+            let v = to_js_any(agent, inv.arg(i + 3))?;
+            let v = if v.is_undefined() {
+                ui_event_default(agent, owner, name)
+            } else {
+                v
+            };
+            this.get().set_slot(name, v);
+        }
+        Ok(())
+    })();
+    Some(r.map(|()| IdlValue::Undefined))
 }
 
 #[cfg(test)]

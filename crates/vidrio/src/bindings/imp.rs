@@ -331,8 +331,10 @@ fn host_ref_value(agent: &Agent, r: Option<HostRef>) -> IdlValue {
     }
 }
 
+/// The current high resolution time of the realm, as `performance.now()`
+/// measures it, coarsened to 5 µs (hr-time-3 §4.1).
 fn now(state: &RealmState) -> f64 {
-    state.time_origin.elapsed().as_secs_f64() * 1000.0
+    (crate::browser::window::window_now(state) / 0.005).floor() * 0.005
 }
 
 /// The window's document; a `TypeError` without one.
@@ -473,6 +475,7 @@ fn construct_event(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) 
             .and_then(|v| host_ref_of(state, v));
     }
     let proto = proto_from_new_target(agent, inv.new_target, inv.iface)?;
+    let e_is_custom = e.interface == EventInterface::CustomEvent;
     let ev = e.into_ref();
     let o = platform::create(agent, state, inv.iface, Native::Event(ev.clone()), proto);
     register_event_wrapper(agent, state, &ev, o);
@@ -481,7 +484,9 @@ fn construct_event(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) 
     // getters of `crate::browser::members` read them.
     if let Some(d) = dict {
         for (name, v) in &d.members {
-            if matches!(*name, "bubbles" | "cancelable" | "composed" | "detail") {
+            if matches!(*name, "bubbles" | "cancelable" | "composed")
+                || (*name == "detail" && e_is_custom)
+            {
                 continue;
             }
             let value = super::convert::to_js_any(agent, v)?;
