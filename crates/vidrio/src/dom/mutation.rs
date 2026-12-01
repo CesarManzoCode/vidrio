@@ -976,6 +976,42 @@ impl Document {
         }
     }
 
+    /// The fragment of "rendered text fragment" (HTML §3.2.7): the text
+    /// of `value` with a `br` element at each line break (CR, LF or CRLF).
+    pub fn rendered_text_fragment(&mut self, value: &str) -> NodeId {
+        let fragment = self.create_document_fragment();
+        let mut text = String::new();
+        let mut chars = value.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\r' || c == '\n' {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                if !text.is_empty() {
+                    let t = self.create_text(&std::mem::take(&mut text));
+                    self.append_child(fragment, t);
+                }
+                let br = self.create_html_element("br");
+                self.append_child(fragment, br);
+            } else {
+                text.push(c);
+            }
+        }
+        if !text.is_empty() {
+            let t = self.create_text(&text);
+            self.append_child(fragment, t);
+        }
+        fragment
+    }
+
+    /// The `innerText` setter (HTML §3.2.7): the element's children
+    /// replaced by the rendered text fragment of `value`.
+    pub fn set_inner_text(&mut self, element: NodeId, value: &str) {
+        let fragment = self.rendered_text_fragment(value);
+        let node = (!self.child_nodes(fragment).is_empty()).then_some(fragment);
+        self.replace_all(node, element);
+    }
+
     /// `nodeValue` setter.
     pub fn set_node_value(&mut self, node: NodeId, value: Option<&str>) {
         let value = value.unwrap_or("");

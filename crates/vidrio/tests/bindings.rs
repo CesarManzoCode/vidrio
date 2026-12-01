@@ -694,3 +694,18 @@ fn ui_events_keep_their_init_dictionaries() {
         "true,7,3,3,true,false,true,2,,a,true,true,x,true,4,1.5,true,true"
     );
 }
+
+#[test]
+fn inner_text_setters_insert_line_breaks() {
+    let (mut agent, realm) = window(PAGE);
+    let r = run(
+        &mut agent,
+        realm,
+        "var d = document.createElement('div'); document.body.append(d);
+         d.innerText = 'a\\nb\\r\\nc';
+         var s = document.createElement('span'); d.append(s);
+         s.outerText = 'x';
+         [d.innerHTML, d.innerText].join('|')",
+    );
+    assert_eq!(r, "a<br>b<br>cx|abcx");
+}

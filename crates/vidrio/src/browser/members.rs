@@ -1355,6 +1355,35 @@ fn html_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> 
         super::forms::click(agent, &doc, el);
         return Some(Ok(IdlValue::Undefined));
     }
+    // `innerText` and `outerText` read the text content (vidrio does not
+    // lay out the rendered text for them); setting them inserts the
+    // rendered text fragment (HTML §3.2.7).
+    if member == "get_innerText" || member == "get_outerText" {
+        let (doc, el) = this_node(inv)?;
+        return Some(Ok(IdlValue::opt_string(doc.borrow().text_content(el))));
+    }
+    if member == "set_innerText" || member == "set_outerText" {
+        let (doc, el) = this_node(inv)?;
+        let v = inv.str(0);
+        if member == "set_innerText" {
+            doc.borrow_mut().set_inner_text(el, &v);
+        } else {
+            let parent = doc.borrow().parent(el);
+            let Some(parent) = parent else {
+                return Some(dom(agent, DomException::NoModificationAllowedError));
+            };
+            let mut d = doc.borrow_mut();
+            let fragment = d.rendered_text_fragment(&v);
+            if d.child_nodes(fragment).is_empty() {
+                let t = d.create_text("");
+                d.append_child(fragment, t);
+            }
+            let _ = d.replace_child(parent, fragment, el);
+        }
+        crate::bindings::host::queue_observer_microtask(agent, &doc);
+        super::document::process_html_changes(agent, &doc);
+        return Some(Ok(IdlValue::Undefined));
+    }
     let attr = match member {
         "get_title" | "set_title" => "title",
         "get_lang" | "set_lang" => "lang",
