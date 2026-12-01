@@ -228,21 +228,27 @@ pub(crate) fn compute_tokens(name: &str, tokens: &[Token], ctx: &Context) -> Opt
     }
 }
 
-/// The advance of "0" in the first family of computed `font-family`
-/// `families` that the document's loaded web fonts or the system have
-/// (vault/CONTRACT.md D-15), in ems: the `ch` unit (css-values-4 §6.1.1).
+/// The `ch` unit (css-values-4 §6.1.1): [`font_ratios`]'s first.
 pub(crate) fn ch_ratio(families: &str) -> f64 {
+    font_ratios(families).0
+}
+
+/// The advance of "0" and the x-height, in ems, of the first family of
+/// computed `font-family` `families` that the document's loaded web
+/// fonts or the system have (vault/CONTRACT.md D-15): the `ch` and `ex`
+/// units (css-values-4 §6.1.1).
+pub(crate) fn font_ratios(families: &str) -> (f64, f64) {
     use vgfx::font::system::{Family, FontIndex, Generic};
     thread_local! {
-        static CACHE: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+        static CACHE: RefCell<HashMap<String, (f64, f64)>> = RefCell::new(HashMap::new());
     }
     let web = WEB_CH.with(|w| {
         let w = w.borrow();
         families.split(',').find_map(|f| {
             let f = f.trim().trim_matches(|c| c == '"' || c == '\'');
             w.iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(f))
-                .map(|(_, r)| *r)
+                .find(|(name, _, _)| name.eq_ignore_ascii_case(f))
+                .map(|(_, ch, ex)| (*ch, *ex))
         })
     });
     if let Some(r) = web {
@@ -252,11 +258,10 @@ pub(crate) fn ch_ratio(families: &str) -> f64 {
         return r;
     }
     let index = FontIndex::system();
-    let zero_advance = |family: &Family| {
+    let ratios = |family: &Family| {
         let i = *index.family(family).first()?;
         let face = index.faces[i].load()?;
-        let g = face.glyph_index('0' as u32)?;
-        Some(f64::from(face.advance(g)) / f64::from(face.units_per_em()))
+        face_ratios(&face)
     };
     let named = families.split(',').map(|f| {
         let f = f.trim().trim_matches(|c| c == '"' || c == '\'');
@@ -267,10 +272,19 @@ pub(crate) fn ch_ratio(families: &str) -> f64 {
     });
     let r = named
         .chain(std::iter::once(Family::Generic(Generic::Serif)))
-        .find_map(|f| zero_advance(&f))
-        .unwrap_or(0.5);
+        .find_map(|f| ratios(&f))
+        .unwrap_or((0.5, 0.5));
     CACHE.with(|c| c.borrow_mut().insert(families.to_string(), r));
     r
+}
+
+/// The advance of "0" and the x-height of `face`, in ems.
+fn face_ratios(face: &vgfx::font::Face) -> Option<(f64, f64)> {
+    let upem = f64::from(face.units_per_em());
+    let g = face.glyph_index('0' as u32)?;
+    let x = face.metrics().x_height;
+    let ex = if x > 0 { f64::from(x) / upem } else { 0.5 };
+    Some((f64::from(face.advance(g)) / upem, ex))
 }
 
 /// [`compute_tokens`] of a value written as text; `None` also for
@@ -646,6 +660,7 @@ fn compute_style(
         parent_font_size: parent.font_size,
         root_font_size: root.map_or(initial.font_size, |r| r.font_size),
         root_ch: ch_ratio(&root.unwrap_or(&initial).text("font-family")),
+        root_ex: font_ratios(&root.unwrap_or(&initial).text("font-family")).1,
         line_height: parent.line_height,
         root_line_height: root.map_or(initial.line_height, |r| r.line_height),
         parent_font_weight: parent.font_weight,
@@ -681,11 +696,12 @@ fn compute_style(
     if font_size_later {
         c.apply_font_size(is_root);
     }
-    // `ch` depends on the font.
+    // `ch` and `ex` depend on the font.
     c.apply("font-family");
-    c.ctx.ch = ch_ratio(&c.keyword("font-family"));
+    (c.ctx.ch, c.ctx.ex) = font_ratios(&c.keyword("font-family"));
     if is_root {
         c.ctx.root_ch = c.ctx.ch;
+        c.ctx.root_ex = c.ctx.ex;
     }
     c.apply("line-height");
     let line_height = match c.current("line-height").and_then(|v| v.values.clone()) {
@@ -914,7 +930,7 @@ thread_local! {
     /// (an iframe's is its content box).
     static VIEWPORT: Cell<(f64, f64)> = const { Cell::new((800.0, 600.0)) };
     /// The `ch` of each loaded web font family of that document.
-    static WEB_CH: RefCell<Vec<(String, f64)>> = const { RefCell::new(Vec::new()) };
+    static WEB_CH: RefCell<Vec<(String, f64, f64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The styles of `doc`: recalculated completely when a node, an
@@ -956,17 +972,16 @@ pub fn styles(doc: &DocRef) -> Rc<StyleMap> {
         .collect();
     let mut animator = super::animation::Animator::new(doc, keyframes);
     let outer = VIEWPORT.with(|v| v.replace((f64::from(viewport.0), f64::from(viewport.1))));
-    let mut web_ch: Vec<(String, f64)> = Vec::new();
+    let mut web_ch: Vec<(String, f64, f64)> = Vec::new();
     for f in &web {
         if web_ch
             .iter()
-            .any(|(n, _)| n.eq_ignore_ascii_case(&f.family))
+            .any(|(n, _, _)| n.eq_ignore_ascii_case(&f.family))
         {
             continue;
         }
-        if let Some(g) = f.face.glyph_index('0' as u32) {
-            let r = f64::from(f.face.advance(g)) / f64::from(f.face.units_per_em());
-            web_ch.push((f.family.clone(), r));
+        if let Some((ch, ex)) = face_ratios(&f.face) {
+            web_ch.push((f.family.clone(), ch, ex));
         }
     }
     let outer_web = WEB_CH.with(|w| w.replace(web_ch));
@@ -1217,7 +1232,8 @@ mod tests {
         assert_eq!(ch_ratio("no-such-font, monospace"), ch_ratio("monospace"));
         assert_eq!(ch_ratio("\"no such font\""), ch_ratio("serif"));
         // A loaded web font comes first.
-        WEB_CH.with(|w| *w.borrow_mut() = vec![("Ahem".to_string(), 1.0)]);
+        WEB_CH.with(|w| *w.borrow_mut() = vec![("Ahem".to_string(), 1.0, 0.8)]);
+        assert_eq!(font_ratios("Ahem"), (1.0, 0.8));
         assert_eq!(ch_ratio("ahem, monospace"), 1.0);
         assert_eq!(ch_ratio("\"other\", 'Ahem'"), 1.0);
         WEB_CH.with(|w| w.borrow_mut().clear());

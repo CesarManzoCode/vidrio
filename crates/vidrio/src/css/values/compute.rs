@@ -38,6 +38,10 @@ pub struct Context {
     /// font, in ems.
     pub ch: f64,
     pub root_ch: f64,
+    /// The `ex` unit of the element's and of the root's first available
+    /// font, in ems.
+    pub ex: f64,
+    pub root_ex: f64,
 }
 
 impl Default for Context {
@@ -56,6 +60,8 @@ impl Default for Context {
             color: ColorContext::default(),
             ch: CH,
             root_ch: CH,
+            ex: EX,
+            root_ex: EX,
         }
     }
 }
@@ -84,13 +90,13 @@ impl Context {
         let (inline, block) = if self.vertical { (h, w) } else { (w, h) };
         let factor = match u.name {
             "em" => em,
-            "ex" => em * EX,
+            "ex" => em * self.ex,
             "ch" => em * self.ch,
             "cap" => em * CAP,
             "ic" => em * IC,
             "lh" => self.line_height,
             "rem" => rem,
-            "rex" => rem * EX,
+            "rex" => rem * self.root_ex,
             "rch" => rem * self.root_ch,
             "rcap" => rem * CAP,
             "ric" => rem * IC,
@@ -437,6 +443,18 @@ mod tests {
             computed("transition-duration", "500ms", &ctx).as_deref(),
             Some("0.5s")
         );
+    }
+
+    #[test]
+    fn ex_follows_the_font() {
+        let ctx = Context {
+            font_size: 20.0,
+            ex: 0.8,
+            root_ex: 0.4,
+            ..Context::default()
+        };
+        assert_eq!(computed("width", "1ex", &ctx).as_deref(), Some("16px"));
+        assert_eq!(computed("width", "1rex", &ctx).as_deref(), Some("6.4px"));
     }
 
     #[test]
