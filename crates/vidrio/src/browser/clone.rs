@@ -38,7 +38,8 @@ pub enum Record {
         source: String,
         flags: String,
     },
-    ArrayBuffer(Vec<u8>),
+    /// The bytes and, for a resizable buffer, its maximum byte length.
+    ArrayBuffer(Vec<u8>, Option<usize>),
     /// A transferred object: index in [`Serialized::transfers`].
     Transferred(usize),
     View {
@@ -53,7 +54,11 @@ pub enum Record {
     Error {
         name: String,
         message: Option<String>,
+        /// The record of the own `cause` property.
+        cause: Option<usize>,
     },
+    /// A `Blob` or `File`: its data is immutable, so it is shared.
+    Blob(std::rc::Rc<crate::fetch::blob::BlobData>),
     Array {
         length: f64,
         properties: Vec<(String, usize)>,
@@ -64,7 +69,7 @@ pub enum Record {
 /// A transferred object's data.
 #[derive(Clone, Debug)]
 pub enum Transferred {
-    ArrayBuffer(Vec<u8>),
+    ArrayBuffer(Vec<u8>, Option<usize>),
     Port(PortId),
 }
 
@@ -96,7 +101,7 @@ impl Serialized {
             .iter()
             .filter_map(|t| match t {
                 Transferred::Port(p) => Some(*p),
-                Transferred::ArrayBuffer(_) => None,
+                Transferred::ArrayBuffer(..) => None,
             })
             .collect()
     }
@@ -141,7 +146,7 @@ impl Serializer {
             Big(Value),
             Date(f64),
             RegExp,
-            Buffer(Option<Vec<u8>>),
+            Buffer(Option<(Vec<u8>, Option<usize>)>),
             View(&'static str, Object, usize, Option<usize>),
             DataView,
             Map,
@@ -149,6 +154,7 @@ impl Serializer {
             Error,
             Array,
             Ordinary,
+            Blob(std::rc::Rc<crate::fetch::blob::BlobData>),
             Other,
         }
         let k = match &agent.heap.object(o).kind {
@@ -164,7 +170,7 @@ impl Serializer {
                 } else {
                     let mut bytes = vec![0; d.byte_length()];
                     d.read(0, &mut bytes);
-                    K::Buffer(Some(bytes))
+                    K::Buffer(Some((bytes, d.max_byte_length)))
                 }
             }
             ObjectKind::TypedArray(t) => K::View(t.kind.name(), t.buffer, t.byte_offset, t.length),
@@ -174,6 +180,10 @@ impl Serializer {
             ObjectKind::Error => K::Error,
             ObjectKind::Array => K::Array,
             ObjectKind::Ordinary => K::Ordinary,
+            ObjectKind::Host(_) => match crate::fetch::object_data(agent, o) {
+                Some(b) => K::Blob(b),
+                None => K::Other,
+            },
             _ => K::Other,
         };
         Ok(match k {
@@ -187,9 +197,18 @@ impl Serializer {
                 let flags = string_of(agent, o, "flags")?;
                 Record::RegExp { source, flags }
             }
-            K::Buffer(Some(bytes)) => Record::ArrayBuffer(bytes),
+            K::Buffer(Some((bytes, max))) => Record::ArrayBuffer(bytes, max),
             K::Buffer(None) => return data_clone_error(agent),
             K::View(constructor, buffer, byte_offset, length) => {
+                // A view out of its buffer's bounds cannot be cloned.
+                let size = vjs::buffer::buffer_byte_length(agent, buffer);
+                let element = match &agent.heap.object(o).kind {
+                    ObjectKind::TypedArray(t) => t.kind.element_size(),
+                    _ => 1,
+                };
+                if byte_offset > size || length.is_some_and(|l| byte_offset + l * element > size) {
+                    return data_clone_error(agent);
+                }
                 let buffer = self.serialize(agent, Value::Object(buffer))?;
                 Record::View {
                     constructor,
@@ -201,10 +220,17 @@ impl Serializer {
             K::DataView => {
                 let key = agent.heap.key_from_str("buffer");
                 let b = vjs::ops::get(agent, o, key)?;
+                // The getters throw for a view out of its buffer's bounds.
                 let off_key = agent.heap.key_from_str("byteOffset");
-                let off = vjs::ops::get(agent, o, off_key)?.as_number().unwrap_or(0.0) as usize;
+                let Ok(off) = vjs::ops::get(agent, o, off_key) else {
+                    return data_clone_error(agent);
+                };
+                let off = off.as_number().unwrap_or(0.0) as usize;
                 let len_key = agent.heap.key_from_str("byteLength");
-                let len = vjs::ops::get(agent, o, len_key)?.as_number().unwrap_or(0.0) as usize;
+                let Ok(len) = vjs::ops::get(agent, o, len_key) else {
+                    return data_clone_error(agent);
+                };
+                let len = len.as_number().unwrap_or(0.0) as usize;
                 let buffer = self.serialize(agent, b)?;
                 Record::View {
                     constructor: "DataView",
@@ -239,8 +265,21 @@ impl Serializer {
                     _ => "Error".to_string(),
                 };
                 let message = own_string(agent, o, "message")?;
-                Record::Error { name, message }
+                let key = agent.heap.key_from_str("cause");
+                let cause = match internal::get_own_property(agent, o, key)? {
+                    Some(d) if d.is_data() => {
+                        let v = vjs::ops::get(agent, o, key)?;
+                        Some(self.serialize(agent, v)?)
+                    }
+                    _ => None,
+                };
+                Record::Error {
+                    name,
+                    message,
+                    cause,
+                }
             }
+            K::Blob(b) => Record::Blob(b),
             K::Array => {
                 let key = agent.heap.key_from_str("length");
                 let length = vjs::ops::get(agent, o, key)?.as_number().unwrap_or(0.0);
@@ -368,19 +407,24 @@ pub fn serialize_with_transfer(
     let mut transfers = Vec::with_capacity(transferables.len());
     for (o, is_buffer) in &transferables {
         if *is_buffer {
-            let bytes = match &mut agent.heap.object_mut(*o).kind {
+            let (bytes, max) = match &mut agent.heap.object_mut(*o).kind {
                 ObjectKind::ArrayBuffer(d) => {
-                    match std::mem::replace(&mut d.storage, BufferStorage::Detached) {
+                    let len = d.byte_length();
+                    let max = d.max_byte_length;
+                    let mut bytes = match std::mem::replace(&mut d.storage, BufferStorage::Detached)
+                    {
                         BufferStorage::Owned(v) => v,
                         other => {
                             d.storage = other;
                             Vec::new()
                         }
-                    }
+                    };
+                    bytes.truncate(len);
+                    (bytes, max)
                 }
-                _ => Vec::new(),
+                _ => (Vec::new(), None),
             };
-            transfers.push(Transferred::ArrayBuffer(bytes));
+            transfers.push(Transferred::ArrayBuffer(bytes, max));
         } else {
             match super::messaging::ship_port(agent, *o) {
                 Some(id) => transfers.push(Transferred::Port(id)),
@@ -430,7 +474,9 @@ impl Deserializer<'_> {
                 let f = Value::String(agent.heap.alloc_str(&flags));
                 Value::Object(vjs::ops::construct(agent, c, &[s, f], None)?)
             }
-            Record::ArrayBuffer(bytes) => Value::Object(new_array_buffer(agent, realm, bytes)?),
+            Record::ArrayBuffer(bytes, max) => {
+                Value::Object(new_array_buffer(agent, realm, bytes, max)?)
+            }
             Record::View {
                 constructor,
                 buffer,
@@ -473,7 +519,17 @@ impl Deserializer<'_> {
                 }
                 Value::Object(m)
             }
-            Record::Error { name, message } => {
+            Record::Blob(b) => {
+                let Some(state) = crate::bindings::state_of(agent, realm) else {
+                    return data_clone_error(agent);
+                };
+                Value::Object(crate::fetch::file::blob_object(agent, &state, b, None))
+            }
+            Record::Error {
+                name,
+                message,
+                cause,
+            } => {
                 let which = match name.as_str() {
                     "EvalError" => Intrinsic::EvalError,
                     "RangeError" => Intrinsic::RangeError,
@@ -488,7 +544,19 @@ impl Deserializer<'_> {
                     Some(m) => vec![Value::String(agent.heap.alloc_str(&m))],
                     None => Vec::new(),
                 };
-                Value::Object(vjs::ops::construct(agent, c, &args, None)?)
+                let e = vjs::ops::construct(agent, c, &args, None)?;
+                self.memory[i] = Some(Value::Object(e));
+                if let Some(cause) = cause {
+                    let v = self.value(agent, cause)?;
+                    let key = agent.heap.key_from_str("cause");
+                    agent.heap.set_own(
+                        e,
+                        key,
+                        vjs::object::Attributes::data(true, false, true),
+                        vjs::object::Slot::Data(v),
+                    );
+                }
+                Value::Object(e)
             }
             Record::Array { length, properties } => {
                 let a = vjs::ops::create_array_from_list(agent, &[]);
@@ -525,9 +593,21 @@ impl Deserializer<'_> {
 }
 
 /// A new `ArrayBuffer` of `realm` holding `bytes`.
-fn new_array_buffer(agent: &mut Agent, realm: Realm, bytes: Vec<u8>) -> JsResult<Object> {
+fn new_array_buffer(
+    agent: &mut Agent,
+    realm: Realm,
+    bytes: Vec<u8>,
+    max: Option<usize>,
+) -> JsResult<Object> {
     let c = intrinsic(agent, realm, Intrinsic::ArrayBuffer);
-    let b = vjs::ops::construct(agent, c, &[Value::Number(bytes.len() as f64)], None)?;
+    let mut args = vec![Value::Number(bytes.len() as f64)];
+    if let Some(max) = max {
+        let options = vjs::ops::object_create(agent);
+        let key = agent.heap.key_from_str("maxByteLength");
+        vjs::ops::set(agent, options, key, Value::Number(max as f64), true)?;
+        args.push(Value::Object(options));
+    }
+    let b = vjs::ops::construct(agent, c, &args, None)?;
     if let ObjectKind::ArrayBuffer(d) = &mut agent.heap.object_mut(b).kind {
         d.write(0, &bytes);
     }
@@ -546,8 +626,8 @@ pub fn deserialize_with_transfer(
         let mut ports = Vec::new();
         for t in &input.transfers {
             match t {
-                Transferred::ArrayBuffer(bytes) => {
-                    let b = new_array_buffer(agent, realm, bytes.clone())?;
+                Transferred::ArrayBuffer(bytes, max) => {
+                    let b = new_array_buffer(agent, realm, bytes.clone(), *max)?;
                     transferred.push(Value::Object(b));
                 }
                 Transferred::Port(id) => {
@@ -625,6 +705,53 @@ mod tests {
         )
         .expect("check");
         assert_eq!(check, Value::Boolean(true));
+    }
+
+    #[test]
+    fn causes_resizable_buffers_and_views_out_of_bounds() {
+        let (mut agent, realm) = agent_with_realm();
+        let v = vjs::evaluate_script_in(
+            &mut agent,
+            realm,
+            "var o = {e: new TypeError('t', {cause: {c: 1}}), b: new ArrayBuffer(8, {maxByteLength: 64})}; o",
+        )
+        .expect("value");
+        let s = serialize(&mut agent, v).expect("serializes");
+        let copy = deserialize(&mut agent, realm, &s).expect("deserializes");
+        let global = agent.heap.realm(realm).global_object.expect("global");
+        let key = agent.heap.key_from_str("copy");
+        vjs::ops::set(&mut agent, global, key, copy, true).expect("set");
+        let check = vjs::evaluate_script_in(
+            &mut agent,
+            realm,
+            "copy.e.cause.c === 1 && copy.e.cause !== o.e.cause && copy.b.maxByteLength === 64 && copy.b.byteLength === 8",
+        )
+        .expect("check");
+        assert_eq!(check, Value::Boolean(true));
+        let view = vjs::evaluate_script_in(
+            &mut agent,
+            realm,
+            "var r = new ArrayBuffer(8, {maxByteLength: 8}); var u = new Uint8Array(r, 4, 4); r.resize(2); u",
+        )
+        .expect("view");
+        assert!(serialize(&mut agent, view).is_err());
+    }
+
+    #[test]
+    fn blobs_and_files_clone() {
+        use crate::browser::{Browser, BrowserOptions, ClockMode};
+        let mut b = Browser::new(BrowserOptions {
+            clock: ClockMode::Virtual,
+            ..BrowserOptions::default()
+        });
+        let id = b.open("about:blank").unwrap();
+        b.run_until_idle(std::time::Duration::from_secs(5));
+        let r = b.evaluate_to_string(
+            id,
+            "var c = structuredClone([new Blob(['ab'], {type: 'text/x'}), new File(['xyz'], 'f.txt', {lastModified: 7})]); \
+             [c[0] instanceof Blob, c[0].size, c[0].type, c[1] instanceof File, c[1].name, c[1].lastModified, c[1].size].join()",
+        );
+        assert_eq!(r, "true,2,text/x,true,f.txt,7,3");
     }
 
     #[test]
