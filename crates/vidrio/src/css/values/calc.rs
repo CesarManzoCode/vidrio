@@ -329,7 +329,21 @@ impl Parser<'_> {
             "min" => Func::Min,
             "max" => Func::Max,
             "hypot" => Func::Hypot,
-            "clamp" if n == 3 => Func::Clamp,
+            "clamp" if n == 3 => {
+                // `none` leaves a side open: clamp(none, v, max) is
+                // min(v, max) and clamp(min, v, none) is max(min, v).
+                let none = |p: &[ComponentValue]| {
+                    let sig: Vec<&ComponentValue> =
+                        p.iter().filter(|c| !c.is_whitespace()).collect();
+                    matches!(sig.as_slice(), [c] if c.ident().is_some_and(|i| i.eq_ignore_ascii_case("none")))
+                };
+                match (none(parts[0]), none(parts[2])) {
+                    (false, false) => Func::Clamp,
+                    (true, true) => return self.sum(parts[1]),
+                    (true, false) => return Some(Node::Func(Func::Min, sums(&parts[1..])?)),
+                    (false, true) => return Some(Node::Func(Func::Max, sums(&parts[..2])?)),
+                }
+            }
             "round" if (1..=3).contains(&n) => {
                 let first: Vec<&ComponentValue> =
                     parts[0].iter().filter(|c| !c.is_whitespace()).collect();
@@ -828,8 +842,11 @@ fn simplify_func(f: Func, mut args: Vec<Node>) -> Node {
             let combine = if f == Func::Min { nan_min } else { nan_max };
             // Combine the children of each unit.
             let mut out: Vec<Node> = Vec::new();
+            let only = args.len() == 1;
             for a in args {
-                if let Some((v, u)) = leaf(&a) {
+                // Percentages are not compared before they resolve: the
+                // basis may be negative (css-values-4 §10.10.1).
+                if let Some((v, u)) = leaf(&a).filter(|(_, u)| *u != "%" || only) {
                     let unit_name = u.to_string();
                     if let Some(i) = out
                         .iter()
@@ -1085,7 +1102,7 @@ impl Math {
     /// Serializes the math function as a specified value (§10.13).
     pub fn to_css(&self) -> String {
         match &self.root {
-            Node::Func(..) if !self.calc => serialize_node(&self.root, false),
+            Node::Func(..) => serialize_node(&self.root, false),
             root => format!("calc({})", serialize_node(root, false)),
         }
     }

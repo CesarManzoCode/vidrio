@@ -172,6 +172,20 @@ fn transform_functions_check_and_simplify_their_arguments() {
 }
 
 #[test]
+fn clamp_takes_none_for_an_open_side() {
+    let b = DeclarationBlock::parse(
+        "margin-top: clamp(none, 2px, 3em); margin-left: calc(clamp(1em, 2px, none)); \
+         margin-right: clamp(clamp(none, 2em, none), 4px, clamp(none, 6px, 7em)); \
+         text-indent: min(3%, 1%, 2px)",
+    );
+    assert_eq!(
+        b.serialize(),
+        "margin-top: min(2px, 3em); margin-left: max(1em, 2px); \
+         margin-right: clamp(2em, 4px, min(6px, 7em)); text-indent: min(3%, 1%, 2px);"
+    );
+}
+
+#[test]
 fn progress_is_a_clamped_ratio() {
     let b = DeclarationBlock::parse(
         "opacity: calc(0.5 * progress(200px, 0px, 100px)); \
