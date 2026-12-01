@@ -436,20 +436,30 @@ fn replaced_size_with(
     } else {
         r.natural_height
     };
+    // A declared ratio sizes the box `box-sizing` names; the natural one
+    // the content box.
+    let outer = values::border_box_sizing(s) && (!auto || natural_ratio.is_none());
+    let (ob_h, ob_v) = if outer {
+        (bp.horizontal(), bp.vertical())
+    } else {
+        (0.0, 0.0)
+    };
+    let h_of = |w: f64, q: f64| ((w + ob_h) / q - ob_v).max(0.0);
+    let w_of = |h: f64, q: f64| ((h + ob_v) * q - ob_h).max(0.0);
     let (w, h) = match (sw, sh) {
         (Some(w), Some(h)) => (w, h),
-        (Some(w), None) => (w, ratio.map_or(nh.unwrap_or(150.0), |q| w / q)),
-        (None, Some(h)) => (ratio.map_or(nw.unwrap_or(300.0), |q| h * q), h),
+        (Some(w), None) => (w, ratio.map_or(nh.unwrap_or(150.0), |q| h_of(w, q))),
+        (None, Some(h)) => (ratio.map_or(nw.unwrap_or(300.0), |q| w_of(h, q)), h),
         (None, None) => match (nw, nh, ratio) {
             // A declared ratio (not `auto`) replaces the natural one: the
             // natural width transfers through it (css-sizing-4 §5.1).
-            (Some(w), Some(_), Some(q)) if !auto => (w, w / q),
+            (Some(w), Some(_), Some(q)) if !auto => (w, h_of(w, q)),
             (Some(w), Some(h), _) => (w, h),
-            (Some(w), None, Some(q)) => (w, w / q),
-            (None, Some(h), Some(q)) => (h * q, h),
+            (Some(w), None, Some(q)) => (w, h_of(w, q)),
+            (None, Some(h), Some(q)) => (w_of(h, q), h),
             (None, None, Some(q)) => {
                 let w = cbw.unwrap_or(300.0);
-                (w, w / q)
+                (w, h_of(w, q))
             }
             (Some(w), None, None) => (w, 150.0),
             (None, Some(h), None) => (300.0, h),
@@ -497,8 +507,8 @@ fn replaced_size_with(
         // A constrained width or height carries the other through the
         // ratio when the other is automatic.
         return match (sw, sh, ratio) {
-            (Some(_), None, Some(q)) if q > 0.0 => (w, (w / q).min(max_h).max(min_h)),
-            (None, Some(_), Some(q)) => ((h * q).min(max_w).max(min_w), h),
+            (Some(_), None, Some(q)) if q > 0.0 => (w, h_of(w, q).min(max_h).max(min_h)),
+            (None, Some(_), Some(q)) => (w_of(h, q).min(max_w).max(min_w), h),
             _ => (w, h),
         };
     }

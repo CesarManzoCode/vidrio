@@ -229,11 +229,16 @@ fn declared_aspect_ratio_replaces_the_natural_one() {
     let Some((d, t)) = lay(concat!(
         "<img id=a style='display:block; aspect-ratio:1/2'>",
         "<img id=b style='display:block; aspect-ratio:auto 1/2'>",
+        "<img id=c style='display:block; aspect-ratio:1; box-sizing:border-box; ",
+        "padding-right:15px; padding-bottom:10px'>",
     )) else {
         return;
     };
     assert_eq!(rect(&d, &t, "a"), r(0.0, 0.0, 15.0, 30.0));
     assert_eq!(rect(&d, &t, "b"), r(0.0, 30.0, 15.0, 25.0));
+    // With `box-sizing: border-box` the declared ratio is the border
+    // box's: 15 + 15 wide, so 30 tall.
+    assert_eq!(rect(&d, &t, "c"), r(0.0, 55.0, 30.0, 30.0));
 }
 
 #[test]
