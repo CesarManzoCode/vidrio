@@ -200,7 +200,21 @@ pub(super) fn clamp_width_in(
     stretch_w: Option<f64>,
     bp_h: f64,
 ) -> f64 {
+    clamp_width_with(ctx, b, w, (cbw, stretch_w), bp_h, true)
+}
+
+/// [`clamp_width_in`]; without `keywords` the content-based limits are
+/// ignored (they are the size being computed, for a replaced box).
+fn clamp_width_with(
+    ctx: &mut Ctx,
+    b: &BoxNode,
+    w: f64,
+    (cbw, stretch_w): (Option<f64>, Option<f64>),
+    bp_h: f64,
+    keywords: bool,
+) -> f64 {
     let s = &b.style;
+    let replaced = matches!(b.kind, BoxKind::Replaced(_));
     let border_box = values::border_box_sizing(s);
     let content = |v: f64| {
         if border_box { (v - bp_h).max(0.0) } else { v }
@@ -210,17 +224,20 @@ pub(super) fn clamp_width_in(
         let m = values::margins(s, cbw.unwrap_or(0.0)).or_zero();
         stretch_w.map(|w| (w - m.horizontal() - bp_h).max(0.0))
     };
+    // A replaced box's `fit-content` is its natural width too.
     let max = match values::size(s, "max-width") {
         Size::Lp(l) => l.resolve_opt(cbw).map(content),
-        Size::MinContent => Some(intrinsic(ctx, b).0),
-        Size::MaxContent => Some(intrinsic(ctx, b).1),
+        Size::MinContent if keywords => Some(intrinsic(ctx, b).0),
+        Size::MaxContent if keywords => Some(intrinsic(ctx, b).1),
+        Size::FitContent(_) if keywords && replaced => Some(intrinsic(ctx, b).0),
         Size::Stretch => stretch(),
         _ => None,
     };
     let min = match values::size(s, "min-width") {
         Size::Lp(l) => l.resolve_opt(cbw).map(content).unwrap_or(0.0),
-        Size::MinContent => intrinsic(ctx, b).0,
-        Size::MaxContent => intrinsic(ctx, b).1,
+        Size::MinContent if keywords => intrinsic(ctx, b).0,
+        Size::MaxContent if keywords => intrinsic(ctx, b).1,
+        Size::FitContent(_) if keywords && replaced => intrinsic(ctx, b).0,
         Size::Stretch => stretch().unwrap_or(0.0),
         _ => 0.0,
     };
@@ -272,6 +289,21 @@ pub(super) fn clamp_height_in(
     bp_v: f64,
     content: f64,
 ) -> f64 {
+    clamp_height_opt(s, h, (cbh, stretch_h), bp_v, Some(content))
+}
+
+/// [`clamp_height`] without the content-based limits.
+fn clamp_height_lp(s: &ComputedStyle, h: f64, cbh: Option<f64>, bp_v: f64) -> f64 {
+    clamp_height_opt(s, h, (cbh, cbh), bp_v, None)
+}
+
+fn clamp_height_opt(
+    s: &ComputedStyle,
+    h: f64,
+    (cbh, stretch_h): (Option<f64>, Option<f64>),
+    bp_v: f64,
+    content: Option<f64>,
+) -> f64 {
     let border_box = values::border_box_sizing(s);
     let conv = |v: f64| {
         if border_box { (v - bp_v).max(0.0) } else { v }
@@ -283,7 +315,7 @@ pub(super) fn clamp_height_in(
     };
     let limit = |name: &str| match values::size(s, name) {
         Size::Lp(l) => l.resolve_opt(cbh).map(conv),
-        Size::MinContent | Size::MaxContent | Size::FitContent(_) => Some(content),
+        Size::MinContent | Size::MaxContent | Size::FitContent(_) => content,
         Size::Stretch => stretch(),
         _ => None,
     };
@@ -347,10 +379,25 @@ pub(super) fn replaced_size(
     cbw: Option<f64>,
     cbh: Option<f64>,
 ) -> (f64, f64) {
+    replaced_size_with(ctx, b, r, cbw, cbh, [false, false])
+}
+
+/// [`replaced_size`] where `auto[axis]` sizes that axis as `auto` and
+/// ignores its content-based minimum and maximum: the min-content and
+/// max-content sizes those keywords stand for (css-sizing-3 §5.1).
+fn replaced_size_with(
+    ctx: &mut Ctx,
+    b: &BoxNode,
+    r: &Replaced,
+    cbw: Option<f64>,
+    cbh: Option<f64>,
+    auto_axes: [bool; 2],
+) -> (f64, f64) {
     let s = &b.style;
     let m = Model::of(s, cbw.unwrap_or(0.0));
     let bp = m.bp();
     let sw = match values::size(s, "width") {
+        _ if auto_axes[0] => None,
         Size::Lp(l) => l.resolve_opt(cbw).map(|w| {
             if values::border_box_sizing(s) {
                 (w - bp.horizontal()).max(0.0)
@@ -358,6 +405,9 @@ pub(super) fn replaced_size(
                 w
             }
         }),
+        Size::Stretch => {
+            cbw.map(|w| (w - m.margin.or_zero().horizontal() - bp.horizontal()).max(0.0))
+        }
         _ => None,
     };
     let cb = Cb {
@@ -365,7 +415,11 @@ pub(super) fn replaced_size(
         height: cbh,
         rtl: s.rtl(),
     };
-    let sh = specified_height(s, cb, bp.vertical());
+    let sh = if auto_axes[1] {
+        None
+    } else {
+        specified_height(s, cb, bp.vertical())
+    };
     let (auto, given) = values::aspect_ratio(s);
     // Under size containment the natural size is the
     // `contain-intrinsic-size` and there is no natural ratio.
@@ -405,12 +459,36 @@ pub(super) fn replaced_size(
     let bp_h = bp.horizontal();
     let bp_v = bp.vertical();
     let max_w = {
-        let big = clamp_width(ctx, b, f64::INFINITY, cbw, bp_h);
+        let big = clamp_width_with(ctx, b, f64::INFINITY, (cbw, cbw), bp_h, !auto_axes[0]);
         if big.is_finite() { big } else { f64::INFINITY }
     };
-    let min_w = clamp_width(ctx, b, 0.0, cbw, bp_h);
-    let max_h = clamp_height(s, f64::INFINITY, cbh, bp_v, h);
-    let min_h = clamp_height(s, 0.0, cbh, bp_v, h);
+    let min_w = clamp_width_with(ctx, b, 0.0, (cbw, cbw), bp_h, !auto_axes[0]);
+    // The content-based height limits stand for the `auto` height.
+    let content_h = |ctx: &mut Ctx| {
+        let content = |n: &str| {
+            matches!(
+                values::size(s, n),
+                Size::MinContent | Size::MaxContent | Size::FitContent(_)
+            )
+        };
+        if !auto_axes[1] && (content("min-height") || content("max-height")) {
+            replaced_size_with(ctx, b, r, cbw, cbh, [auto_axes[0], true]).1
+        } else {
+            h
+        }
+    };
+    let ch = content_h(ctx);
+    let (max_h, min_h) = if auto_axes[1] {
+        (
+            clamp_height_lp(s, f64::INFINITY, cbh, bp_v),
+            clamp_height_lp(s, 0.0, cbh, bp_v),
+        )
+    } else {
+        (
+            clamp_height(s, f64::INFINITY, cbh, bp_v, ch),
+            clamp_height(s, 0.0, cbh, bp_v, ch),
+        )
+    };
     let max_w = max_w.max(min_w);
     let max_h = max_h.max(min_h);
     if sw.is_some() || sh.is_some() || ratio.is_none() || w <= 0.0 || h <= 0.0 {
@@ -456,7 +534,7 @@ pub(super) fn replaced_size(
 pub(crate) fn intrinsic(ctx: &mut Ctx, b: &BoxNode) -> (f64, f64) {
     match &b.kind {
         BoxKind::Replaced(r) => {
-            let (w, _) = replaced_size(ctx, b, r, None, None);
+            let (w, _) = replaced_size_with(ctx, b, r, None, None, [true, false]);
             (w, w)
         }
         BoxKind::Container(c) => {

@@ -237,6 +237,25 @@ fn declared_aspect_ratio_replaces_the_natural_one() {
 }
 
 #[test]
+fn content_keywords_on_replaced_boxes() {
+    // The 15×25 image's min-content width with a 50px height is 30px
+    // (through its ratio); its min-content height is the natural 25px.
+    // `stretch` fills the 60px containing block.
+    let Some((d, t)) = lay(concat!(
+        "<img id=a style='display:block; width:0; min-width:min-content; height:50px'>",
+        "<img id=b style='display:block; height:0; min-height:min-content'>",
+        "<img id=c style='display:block; width:500px; max-width:fit-content; height:50px'>",
+        "<div style='width:60px'><img id=s style='display:block; width:stretch'></div>",
+    )) else {
+        return;
+    };
+    assert_eq!(rect(&d, &t, "a"), r(0.0, 0.0, 30.0, 50.0));
+    assert_eq!(rect(&d, &t, "b"), r(0.0, 50.0, 15.0, 25.0));
+    assert_eq!(rect(&d, &t, "c"), r(0.0, 75.0, 30.0, 50.0));
+    assert_eq!(rect(&d, &t, "s"), r(0.0, 125.0, 60.0, 100.0));
+}
+
+#[test]
 fn stretch_limits_in_flow_and_absolute_boxes() {
     // `stretch` in `max-height`, `min-width` and `height`, and its
     // `-webkit-fill-available` alias: the containing block less margins,
