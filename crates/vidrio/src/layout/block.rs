@@ -187,21 +187,41 @@ pub(super) fn specified_width(
 
 /// `width` clamped by `max-width` and then `min-width` (CSS 2 §10.4).
 pub(super) fn clamp_width(ctx: &mut Ctx, b: &BoxNode, w: f64, cbw: Option<f64>, bp_h: f64) -> f64 {
+    clamp_width_in(ctx, b, w, cbw, cbw, bp_h)
+}
+
+/// [`clamp_width`] where `stretch` fills `stretch_w` instead of the
+/// containing block (an absolutely positioned box: less its insets).
+pub(super) fn clamp_width_in(
+    ctx: &mut Ctx,
+    b: &BoxNode,
+    w: f64,
+    cbw: Option<f64>,
+    stretch_w: Option<f64>,
+    bp_h: f64,
+) -> f64 {
     let s = &b.style;
     let border_box = values::border_box_sizing(s);
     let content = |v: f64| {
         if border_box { (v - bp_h).max(0.0) } else { v }
     };
+    // `stretch` fills the containing block (css-sizing-4 §3.1).
+    let stretch = || {
+        let m = values::margins(s, cbw.unwrap_or(0.0)).or_zero();
+        stretch_w.map(|w| (w - m.horizontal() - bp_h).max(0.0))
+    };
     let max = match values::size(s, "max-width") {
         Size::Lp(l) => l.resolve_opt(cbw).map(content),
         Size::MinContent => Some(intrinsic(ctx, b).0),
         Size::MaxContent => Some(intrinsic(ctx, b).1),
+        Size::Stretch => stretch(),
         _ => None,
     };
     let min = match values::size(s, "min-width") {
         Size::Lp(l) => l.resolve_opt(cbw).map(content).unwrap_or(0.0),
         Size::MinContent => intrinsic(ctx, b).0,
         Size::MaxContent => intrinsic(ctx, b).1,
+        Size::Stretch => stretch().unwrap_or(0.0),
         _ => 0.0,
     };
     let mut w = w;
@@ -239,13 +259,32 @@ pub(super) fn clamp_height(
     bp_v: f64,
     content: f64,
 ) -> f64 {
+    clamp_height_in(s, h, cbh, cbh, bp_v, content)
+}
+
+/// [`clamp_height`] where `stretch` fills `stretch_h` instead of the
+/// containing block (an absolutely positioned box: less its insets).
+pub(super) fn clamp_height_in(
+    s: &ComputedStyle,
+    h: f64,
+    cbh: Option<f64>,
+    stretch_h: Option<f64>,
+    bp_v: f64,
+    content: f64,
+) -> f64 {
     let border_box = values::border_box_sizing(s);
     let conv = |v: f64| {
         if border_box { (v - bp_v).max(0.0) } else { v }
     };
+    // `stretch` fills the containing block (css-sizing-4 §3.1).
+    let stretch = || {
+        let m = values::margins(s, 0.0).or_zero();
+        stretch_h.map(|h| (h - m.vertical() - bp_v).max(0.0))
+    };
     let limit = |name: &str| match values::size(s, name) {
         Size::Lp(l) => l.resolve_opt(cbh).map(conv),
         Size::MinContent | Size::MaxContent | Size::FitContent(_) => Some(content),
+        Size::Stretch => stretch(),
         _ => None,
     };
     let mut h = h;

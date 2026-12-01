@@ -595,6 +595,9 @@ fn layout_absolute(ctx: &mut Ctx, b: &BoxNode, cb: Rect, rtl: bool, st: Rect) ->
         reverse: false,
         horizontal: false,
     };
+    // `stretch` fills the containing block less the insets.
+    let stretch_w = cb.width - h_axis.start.unwrap_or(0.0) - h_axis.end.unwrap_or(0.0);
+    let stretch_h = cb.height - v_axis.start.unwrap_or(0.0) - v_axis.end.unwrap_or(0.0);
     // The height the insets give a box with `height: auto`.
     let inset_height = match (v_axis.start, v_axis.end) {
         (Some(t), Some(bt)) if values::size(s, "height").is_auto() => Some(
@@ -651,11 +654,17 @@ fn layout_absolute(ctx: &mut Ctx, b: &BoxNode, cb: Rect, rtl: bool, st: Rect) ->
                 let mut fit = |avail: f64| block::shrink_to_fit(ctx, b, avail);
                 solve(&h_axis, spec, &mut fit)
             };
-            let clamped = block::clamp_width(ctx, b, w, Some(cb.width), bp_h);
+            let clamped = block::clamp_width_in(ctx, b, w, Some(cb.width), Some(stretch_w), bp_h);
             if (clamped - w).abs() > EPS {
                 (left, w, ml, mr) = solve(&h_axis, Some(clamped), &mut |_| clamped);
             }
-            let explicit_h = block::specified_height(s, ccb, bp.vertical());
+            let explicit_h = match values::size(s, "height") {
+                values::Size::Stretch => {
+                    let mv = m.margin.top.unwrap_or(0.0) + m.margin.bottom.unwrap_or(0.0);
+                    Some((stretch_h - mv - bp.vertical()).max(0.0))
+                }
+                _ => block::specified_height(s, ccb, bp.vertical()),
+            };
             let ratio_h = explicit_h
                 .is_none()
                 .then(|| block::ratio_height(s, w, &bp))
@@ -665,7 +674,14 @@ fn layout_absolute(ctx: &mut Ctx, b: &BoxNode, cb: Rect, rtl: bool, st: Rect) ->
             let content = inner.height;
             let spec_h = spec_h.map(|h| block::ratio_floor(s, h, ratio_h.is_some(), content));
             let (mut top, mut h, mut mt, mut mb) = solve(&v_axis, spec_h, &mut |_| content);
-            let clamped = block::clamp_height(s, h, Some(cb.height), bp.vertical(), content);
+            let clamped = block::clamp_height_in(
+                s,
+                h,
+                Some(cb.height),
+                Some(stretch_h),
+                bp.vertical(),
+                content,
+            );
             if (clamped - h).abs() > EPS {
                 (top, h, mt, mb) = solve(&v_axis, Some(clamped), &mut |_| clamped);
             }

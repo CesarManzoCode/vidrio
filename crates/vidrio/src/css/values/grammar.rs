@@ -370,12 +370,12 @@ pub static DEFINITIONS: &[(&str, &str)] = &[
     (
         "size",
         "auto | <length-percentage [0,∞]> | min-content | max-content | fit-content \
-         | fit-content( <length-percentage [0,∞]> ) | stretch",
+         | fit-content( <length-percentage [0,∞]> ) | stretch | -webkit-fill-available",
     ),
     (
         "max-size",
         "none | <length-percentage [0,∞]> | min-content | max-content | fit-content \
-         | fit-content( <length-percentage [0,∞]> ) | stretch",
+         | fit-content( <length-percentage [0,∞]> ) | stretch | -webkit-fill-available",
     ),
     (
         "track-breadth",

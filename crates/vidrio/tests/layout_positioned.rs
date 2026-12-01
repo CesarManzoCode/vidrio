@@ -221,3 +221,23 @@ fn aspect_ratio_with_min_height() {
     // The same for an absolutely positioned box.
     assert_eq!(rect(&d, &t, "abs"), r(0.0, 310.0, 100.0, 80.0));
 }
+
+#[test]
+fn stretch_limits_in_flow_and_absolute_boxes() {
+    // `stretch` in `max-height`, `min-width` and `height`, and its
+    // `-webkit-fill-available` alias: the containing block less margins,
+    // borders and paddings (and the insets of an absolute box).
+    let Some((d, t)) = lay(concat!(
+        "<div style='position:relative;width:100px;height:50px'>",
+        "<div id=a style='height:80px;max-height:stretch;margin-top:5px;padding:2px'></div>",
+        "<div id=b style='position:absolute;top:10px;height:stretch;width:-webkit-fill-available;left:20px;right:0'></div>",
+        "<div id=c style='position:absolute;top:0;width:10px;min-width:stretch;max-height:-webkit-fill-available;height:90px;bottom:15px;left:0'></div>",
+        "</div>",
+    )) else {
+        return;
+    };
+    assert_eq!(rect(&d, &t, "a"), r(0.0, 5.0, 100.0, 45.0));
+    // The margin of `a` collapses through the containing block, at y 5.
+    assert_eq!(rect(&d, &t, "b"), r(20.0, 15.0, 80.0, 40.0));
+    assert_eq!(rect(&d, &t, "c"), r(0.0, 5.0, 100.0, 35.0));
+}
