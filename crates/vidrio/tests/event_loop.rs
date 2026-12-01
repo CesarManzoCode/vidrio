@@ -462,3 +462,42 @@ fn protocol_handler_parameters_are_checked() {
         "ok,ok,SecurityError,SecurityError,SyntaxError,SecurityError"
     );
 }
+
+#[test]
+fn click_runs_activation_behavior() {
+    let origin = serve(vec![route(
+        "/a.html",
+        "text/html; charset=utf-8",
+        r##"<!doctype html><body>
+<form onsubmit="log.push('submit'); return false"><button>b</button></form>
+<form onreset="log.push('reset')"><input type=reset></form>
+<label><input type=checkbox oninput="log.push('input:' + this.checked)" onchange="log.push('change')"><span>l</span></label>
+<details ontoggle="log.push('toggle:' + this.open)"><summary>s</summary></details>
+<a href="#x">a</a>
+<script>
+var log = [], loads = (window.name = String(Number(window.name || 0) + 1));
+window.onhashchange = function () { log.push('hash:' + location.hash); if (location.hash == '#x') location.hash = ''; };
+document.querySelector('button').click();
+document.querySelector('input[type=reset]').click();
+document.querySelector('span').click();
+var c = document.querySelector('input[type=checkbox]');
+c.onclick = function (e) { e.preventDefault(); };
+c.click();
+log.push('canceled:' + c.checked);
+document.querySelector('summary').click();
+document.querySelector('a').click();
+</script>
+"##,
+    )]);
+    let mut b = browser();
+    let id = b.open(&format!("{origin}/a.html")).expect("open");
+    assert!(wait_for(
+        &mut b,
+        id,
+        "typeof log === 'object' && log.indexOf('hash:') >= 0"
+    ));
+    assert_eq!(
+        b.evaluate_to_string(id, "log.join() + '|' + loads + '|' + location.hash"),
+        "submit,reset,input:true,change,canceled:true,toggle:true,hash:#x,hash:|1|"
+    );
+}

@@ -220,6 +220,9 @@ pub struct ElementData {
     /// The value of an `input` or `textarea` once its dirty value flag is
     /// set (HTML §4.10.5.4); `None` while it follows its default value.
     pub control_value: Option<String>,
+    /// The checkedness of an `input` once its dirty checkedness flag is
+    /// set; `None` while it follows the `checked` attribute.
+    pub control_checked: Option<bool>,
 }
 
 /// An element's custom element state (DOM §4.9).
@@ -279,6 +282,7 @@ impl ElementData {
             shadow_root: None,
             custom_state: CustomElementState::Uncustomized,
             control_value: None,
+            control_checked: None,
         }
     }
 

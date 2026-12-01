@@ -345,6 +345,13 @@ impl Url {
             self.fragment = None;
             return;
         }
+        self.set_location_hash(value);
+    }
+
+    /// The `hash` setter of `Location` (HTML §7.2.4): unlike `URL`'s, an
+    /// empty value leaves an empty fragment, so the navigation stays a
+    /// fragment navigation.
+    pub fn set_location_hash(&mut self, value: &str) {
         let input = value.strip_prefix('#').unwrap_or(value);
         self.fragment = Some(String::new());
         let _ = basic_parse(input, None, Encoding::Utf8, self, Some(State::Fragment));

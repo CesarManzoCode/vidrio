@@ -381,6 +381,36 @@ impl DomHost for JsHost<'_> {
         self.lent.as_mut().map(|(_, l)| l)
     }
 
+    fn has_activation_behavior(&mut self, doc: &crate::dom::Document, target: Target) -> bool {
+        match target {
+            Target::Node(n) => crate::browser::forms::has_activation_behavior(doc, n),
+            _ => false,
+        }
+    }
+
+    fn legacy_pre_activation(&mut self, target: Target, _event: &EventRef) {
+        self.give_back();
+        if let Target::Node(n) = target {
+            crate::browser::forms::legacy_pre_activation(&self.doc, n);
+        }
+    }
+
+    fn legacy_canceled_activation(&mut self, target: Target, _event: &EventRef) {
+        self.give_back();
+        if let Target::Node(n) = target {
+            crate::browser::forms::legacy_canceled_activation(&self.doc, n);
+        }
+    }
+
+    fn activation_behavior(&mut self, target: Target, event: &EventRef) {
+        self.give_back();
+        if let Target::Node(n) = target {
+            let t = event.borrow().target.and_then(|t| t.node());
+            let doc = self.doc.clone();
+            crate::browser::forms::activation_behavior(self.agent, &doc, n, t);
+        }
+    }
+
     fn start_abort_timeout(&mut self, signal: SignalId, milliseconds: u64) {
         self.give_back();
         self.state

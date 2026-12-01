@@ -71,6 +71,7 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         "HTMLBaseElement" => super::hyperlink::base_element(agent, inv, member),
         "HTMLFormElement" => super::forms::form_element(agent, inv, member),
         "HTMLInputElement" => super::forms::input_element(agent, inv, member),
+        "HTMLButtonElement" => super::forms::button_element(agent, inv, member),
         "HTMLOrSVGOrMathMLElement" if member == "get_dataset" => {
             let (doc, element) = this_node(inv)?;
             let iface = interface_by_name("DOMStringMap")?;
@@ -728,7 +729,13 @@ fn location(
                 "set_port" => copy.set_port(&value),
                 "set_pathname" => copy.set_pathname(&value),
                 "set_search" => copy.set_search(&value),
-                "set_hash" => copy.set_hash(&value),
+                "set_hash" => {
+                    copy.set_location_hash(&value);
+                    // The same fragment does not navigate.
+                    if copy.fragment == url.fragment {
+                        return Some(Ok(IdlValue::Undefined));
+                    }
+                }
                 _ => return None,
             }
             location_navigate(agent, &w, copy, false);
@@ -1341,6 +1348,11 @@ fn meta_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> 
 /// `accessKey` reflect their attribute, and `dir` reflects `dir` limited
 /// to `ltr`, `rtl` and `auto` (HTML 3.2.6).
 fn html_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> {
+    if member == "click" {
+        let (doc, el) = this_node(inv)?;
+        super::forms::click(agent, &doc, el);
+        return Some(Ok(IdlValue::Undefined));
+    }
     let attr = match member {
         "get_title" | "set_title" => "title",
         "get_lang" | "set_lang" => "lang",

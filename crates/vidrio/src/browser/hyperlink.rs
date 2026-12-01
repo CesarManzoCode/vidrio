@@ -48,6 +48,24 @@ pub fn element_url(doc: &DocRef, el: NodeId) -> Option<Url> {
     encoding_parse(doc, &href)
 }
 
+/// "Follow the hyperlink" of `a` or `area` element `el` (HTML §4.6.4) in
+/// the browsing context of its document; `target` and download are not
+/// taken into account.
+pub fn follow(agent: &mut Agent, doc: &DocRef, el: NodeId) {
+    let Some(url) = element_url(doc, el) else {
+        return;
+    };
+    let Some(ua) = super::ua() else {
+        return;
+    };
+    let Some(ctx) = ua.doc_info(doc).and_then(|i| i.context.get()) else {
+        return;
+    };
+    let mut p = super::navigable::NavigateParams::new(url);
+    p.source_origin = Some(doc.borrow().origin.clone());
+    super::navigable::navigate(agent, ctx, p);
+}
+
 fn host_string(url: &Url) -> String {
     match (&url.host, url.port) {
         (Some(h), Some(p)) => format!("{h}:{p}"),

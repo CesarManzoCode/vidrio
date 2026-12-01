@@ -651,8 +651,11 @@ pub fn dispatch(
                 touch_targets,
                 false,
             );
-            let is_activation_event =
-                e.interface == EventInterface::MouseEvent && e.type_ == "click";
+            // A `MouseEvent` (a `PointerEvent` is one) named `click`.
+            let is_activation_event = matches!(
+                e.interface,
+                EventInterface::MouseEvent | EventInterface::Other("PointerEvent")
+            ) && e.type_ == "click";
             if is_activation_event && host.has_activation_behavior(&d, target) {
                 activation_target = Some(target);
             }

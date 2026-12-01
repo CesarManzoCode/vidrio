@@ -10,6 +10,7 @@
 //! `text/plain`).
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use vjs::{Agent, JsResult};
 
@@ -272,6 +273,11 @@ pub fn input_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Optio
         }));
     }
     match member {
+        "get_checked" => Some(Ok(IdlValue::Bool(checkedness(&doc.borrow(), el)))),
+        "set_checked" => {
+            set_checkedness(&mut doc.borrow_mut(), el, inv.bool(0));
+            Some(Ok(IdlValue::Undefined))
+        }
         "get_type" => Some(Ok(IdlValue::String(input_type(&doc.borrow(), el)))),
         "set_type" => {
             set_attr(agent, &doc, el, "type", &inv.str(0));
@@ -299,6 +305,348 @@ pub fn input_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Optio
         }
         _ => None,
     }
+}
+
+/// `HTMLButtonElement`: `type` (limited to known values, default
+/// `submit`) and `form`.
+pub fn button_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> {
+    let (doc, el) = this_node(inv)?;
+    match member {
+        "get_type" => Some(Ok(IdlValue::String(button_type(&doc.borrow(), el)))),
+        "set_type" => {
+            set_attr(agent, &doc, el, "type", &inv.str(0));
+            Some(Ok(IdlValue::Undefined))
+        }
+        "get_form" => {
+            let f = form_owner(&doc.borrow(), el);
+            Some(Ok(match f {
+                Some(f) => IdlValue::Object(crate::bindings::wrap_node(agent, &doc, f)),
+                None => IdlValue::Null,
+            }))
+        }
+        _ => None,
+    }
+}
+
+// ----- checkedness and activation behavior ----------------------------------------
+
+/// The checkedness of input `el`.
+pub fn checkedness(d: &Document, el: NodeId) -> bool {
+    d.element(el)
+        .and_then(|e| e.control_checked)
+        .unwrap_or_else(|| d.get_attribute(el, "checked").is_some())
+}
+
+/// Sets the checkedness of input `el` (and its dirty checkedness flag); a
+/// checked radio button unchecks the others of its group (HTML
+/// §4.10.5.1.15).
+pub fn set_checkedness(d: &mut Document, el: NodeId, on: bool) {
+    if let Some(e) = d.element_mut(el) {
+        e.control_checked = Some(on);
+    }
+    if !on || input_type(d, el) != "radio" {
+        return;
+    }
+    let Some(name) = d
+        .get_attribute(el, "name")
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let owner = form_owner(d, el);
+    let root = d.root(el);
+    let group: Vec<NodeId> = d
+        .inclusive_descendants(root)
+        .into_iter()
+        .filter(|&n| {
+            n != el
+                && d.is_html_element(n, "input")
+                && input_type(d, n) == "radio"
+                && d.get_attribute(n, "name") == Some(name.as_str())
+                && form_owner(d, n) == owner
+        })
+        .collect();
+    for n in group {
+        if let Some(e) = d.element_mut(n) {
+            e.control_checked = Some(false);
+        }
+    }
+}
+
+thread_local! {
+    /// The checkedness of inputs before their legacy-pre-activation
+    /// behavior, by document address and element.
+    static OLD_CHECKED: std::cell::RefCell<Vec<(usize, NodeId, bool, Vec<(NodeId, bool)>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The `type` of a `button` element: `submit`, `reset` or `button`.
+pub fn button_type(d: &Document, el: NodeId) -> String {
+    enumerated(
+        d.get_attribute(el, "type"),
+        &["submit", "reset", "button"],
+        "submit",
+    )
+}
+
+/// The summary that toggles details element `p`: its first `summary`
+/// child.
+fn is_details_summary(d: &Document, el: NodeId) -> bool {
+    d.parent(el).is_some_and(|p| {
+        d.is_html_element(p, "details")
+            && d.children(p).find(|&c| d.is_html_element(c, "summary")) == Some(el)
+    })
+}
+
+/// True if `el` has activation behavior (HTML §4 per element).
+pub fn has_activation_behavior(d: &Document, el: NodeId) -> bool {
+    if is_html(d, el, &["a", "area"]) {
+        return d.get_attribute(el, "href").is_some();
+    }
+    if d.is_html_element(el, "input") {
+        return matches!(
+            input_type(d, el).as_str(),
+            "checkbox" | "radio" | "submit" | "image" | "reset" | "button"
+        );
+    }
+    is_html(d, el, &["button", "label"])
+        || (d.is_html_element(el, "summary") && is_details_summary(d, el))
+}
+
+/// The legacy-pre-activation behavior: checkboxes toggle and radio
+/// buttons check (HTML §4.10.5.1.14, §4.10.5.1.15).
+pub fn legacy_pre_activation(doc: &DocRef, el: NodeId) {
+    let mut d = doc.borrow_mut();
+    if !d.is_html_element(el, "input") || is_disabled(&d, el) {
+        return;
+    }
+    let kind = input_type(&d, el);
+    if kind != "checkbox" && kind != "radio" {
+        return;
+    }
+    let old = checkedness(&d, el);
+    let mut group = Vec::new();
+    if kind == "radio" {
+        let root = d.root(el);
+        for n in d.inclusive_descendants(root) {
+            if d.is_html_element(n, "input") && input_type(&d, n) == "radio" {
+                group.push((n, checkedness(&d, n)));
+            }
+        }
+    }
+    let key = Rc::as_ptr(doc) as usize;
+    OLD_CHECKED.with(|o| o.borrow_mut().push((key, el, old, group)));
+    let on = kind == "radio" || !old;
+    set_checkedness(&mut d, el, on);
+}
+
+/// The legacy-canceled-activation behavior: the checkedness goes back.
+pub fn legacy_canceled_activation(doc: &DocRef, el: NodeId) {
+    let key = Rc::as_ptr(doc) as usize;
+    let saved = OLD_CHECKED.with(|o| {
+        let mut o = o.borrow_mut();
+        let i = o.iter().position(|(k, n, _, _)| *k == key && *n == el)?;
+        Some(o.remove(i))
+    });
+    let Some((_, _, old, group)) = saved else {
+        return;
+    };
+    let mut d = doc.borrow_mut();
+    for (n, c) in group {
+        if let Some(e) = d.element_mut(n) {
+            e.control_checked = Some(c);
+        }
+    }
+    if let Some(e) = d.element_mut(el) {
+        e.control_checked = Some(old);
+    }
+}
+
+/// Fires a simple event at `el` that bubbles (and can be canceled).
+fn fire(agent: &mut Agent, doc: &DocRef, el: NodeId, type_: &str, cancelable: bool) -> bool {
+    super::navigable::fire_simple_event(
+        agent,
+        doc,
+        crate::dom::events::Target::Node(el),
+        type_,
+        crate::dom::events::EventInit {
+            bubbles: true,
+            cancelable,
+            composed: type_ == "input",
+        },
+    )
+}
+
+/// The activation behavior of `el` for the click `event` targeted at
+/// `target`.
+pub fn activation_behavior(agent: &mut Agent, doc: &DocRef, el: NodeId, target: Option<NodeId>) {
+    let key = Rc::as_ptr(doc) as usize;
+    OLD_CHECKED.with(|o| {
+        o.borrow_mut()
+            .retain(|(k, n, _, _)| !(*k == key && *n == el))
+    });
+    let (kind, connected) = {
+        let d = doc.borrow();
+        let kind = if d.is_html_element(el, "input") {
+            Some(input_type(&d, el))
+        } else if d.is_html_element(el, "button") {
+            Some(button_type(&d, el))
+        } else {
+            None
+        };
+        (kind, d.is_connected(el))
+    };
+    if is_disabled(&doc.borrow(), el) && kind.is_some() {
+        return;
+    }
+    match kind.as_deref() {
+        Some("checkbox" | "radio") => {
+            if connected {
+                fire(agent, doc, el, "input", false);
+                fire(agent, doc, el, "change", false);
+            }
+            return;
+        }
+        Some("submit" | "image") => {
+            let form = form_owner(&doc.borrow(), el);
+            if let (Some(f), true) = (form, connected) {
+                if fire(agent, doc, f, "submit", true) {
+                    submit(agent, doc, f);
+                }
+            }
+            return;
+        }
+        Some("reset") => {
+            let form = form_owner(&doc.borrow(), el);
+            if let (Some(f), true) = (form, connected) {
+                fire(agent, doc, f, "reset", true);
+            }
+            return;
+        }
+        Some(_) => return,
+        None => {}
+    }
+    let is = |names: &[&str]| is_html(&doc.borrow(), el, names);
+    if is(&["a", "area"]) {
+        super::hyperlink::follow(agent, doc, el);
+    } else if is(&["summary"]) {
+        let details = doc.borrow().parent(el);
+        if let Some(details) = details {
+            let open = doc.borrow().get_attribute(details, "open").is_some();
+            set_bool_attr(agent, doc, details, "open", !open);
+            let d = doc.clone();
+            super::event_loop::queue_task(
+                super::TaskSource::DomManipulation,
+                Some(doc.clone()),
+                move |agent| {
+                    super::navigable::fire_simple_event(
+                        agent,
+                        &d,
+                        crate::dom::events::Target::Node(details),
+                        "toggle",
+                        crate::dom::events::EventInit::default(),
+                    );
+                },
+            );
+        }
+    } else if is(&["label"]) {
+        let control = {
+            let d = doc.borrow();
+            // A click on interactive content inside the label does nothing.
+            let interactive = target.is_some_and(|t| {
+                let mut chain = vec![t];
+                chain.extend(d.ancestors(t));
+                t != el
+                    && chain.into_iter().take_while(|&a| a != el).any(|a| {
+                        is_html(
+                            &d,
+                            a,
+                            &["a", "button", "select", "textarea", "details", "label"],
+                        ) || (d.is_html_element(a, "input") && input_type(&d, a) != "hidden")
+                    })
+            });
+            if interactive {
+                None
+            } else {
+                labeled_control(&d, el)
+            }
+        };
+        if let Some(c) = control {
+            if Some(c) != target {
+                click(agent, doc, c);
+            }
+        }
+    }
+}
+
+/// The labeled control of label `el` (HTML §4.10.4).
+fn labeled_control(d: &Document, el: NodeId) -> Option<NodeId> {
+    let labelable = |n: NodeId| {
+        is_html(
+            d,
+            n,
+            &[
+                "button", "meter", "output", "progress", "select", "textarea",
+            ],
+        ) || (d.is_html_element(n, "input") && input_type(d, n) != "hidden")
+    };
+    if let Some(id) = d.get_attribute(el, "for") {
+        let root = d.root(el);
+        return d.get_element_by_id(root, id).filter(|&n| labelable(n));
+    }
+    d.inclusive_descendants(el)
+        .into_iter()
+        .skip(1)
+        .find(|&n| labelable(n))
+}
+
+/// `click()` (HTML §6.5.1): a synthetic click at `el`, unless it is a
+/// disabled form control or already in a click.
+pub fn click(agent: &mut Agent, doc: &DocRef, el: NodeId) {
+    thread_local! {
+        static CLICKING: std::cell::RefCell<Vec<(usize, NodeId)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = (Rc::as_ptr(doc) as usize, el);
+    {
+        let d = doc.borrow();
+        let control = is_html(
+            &d,
+            el,
+            &["button", "input", "select", "textarea", "fieldset"],
+        );
+        if control && is_disabled(&d, el) {
+            return;
+        }
+    }
+    if CLICKING.with(|c| c.borrow().contains(&key)) {
+        return;
+    }
+    CLICKING.with(|c| c.borrow_mut().push(key));
+    let Some(ua) = super::ua() else {
+        return;
+    };
+    if let Some(state) = super::window::state_of_document(agent, &ua, doc) {
+        let now = super::window::window_now(&state);
+        let init = crate::dom::events::EventInit {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+        };
+        let mut e = crate::dom::events::Event::new("click", init, now);
+        e.interface = crate::dom::events::EventInterface::MouseEvent;
+        let ev = e.into_ref();
+        let mut host = crate::bindings::host::JsHost::with_state(agent, doc.clone(), state.clone());
+        crate::dom::events::dispatch(
+            doc,
+            &mut host,
+            &ev,
+            crate::dom::events::Target::Node(el),
+            false,
+        );
+    }
+    CLICKING.with(|c| c.borrow_mut().retain(|k| *k != key));
 }
 
 // ----- the entry list -------------------------------------------------------------
