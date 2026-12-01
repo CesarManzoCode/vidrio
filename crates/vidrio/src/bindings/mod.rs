@@ -60,9 +60,11 @@ pub use value::{Dict, IdlValue, Invocation};
 pub struct WindowOptions {
     /// The realm is a secure context: `[SecureContext]` members exist.
     pub secure_context: bool,
-    /// The realm is a dedicated worker's: its global is a
-    /// `DedicatedWorkerGlobalScope` and it exposes the worker interfaces.
+    /// The realm is a worker's: its global is a
+    /// `DedicatedWorkerGlobalScope` (or, with `shared`, a
+    /// `SharedWorkerGlobalScope`) and it exposes the worker interfaces.
     pub worker: bool,
+    pub shared: bool,
 }
 
 /// Values the DOM holds as [`HostRef`]s (callbacks, abort reasons,
@@ -321,20 +323,28 @@ pub fn create_window_realm_with(
     realm
 }
 
-/// Creates a dedicated worker realm: a `DedicatedWorkerGlobalScope`
-/// global with every interface exposed in workers. `document` is an
+/// Creates a worker realm: a `DedicatedWorkerGlobalScope` (or, if
+/// `shared`, `SharedWorkerGlobalScope`) global with every interface
+/// exposed in that kind of worker. `document` is an
 /// internal document that no browsing context shows, with the worker's
 /// URL and origin; the realm's event targets and abort signals live in it.
 pub fn create_worker_realm(
     agent: &mut Agent,
     document: DocRef,
     secure_context: bool,
+    shared: bool,
 ) -> Option<Realm> {
-    let iface = generated::interface_by_name("DedicatedWorkerGlobalScope")?;
+    let global = if shared {
+        "SharedWorkerGlobalScope"
+    } else {
+        "DedicatedWorkerGlobalScope"
+    };
+    let iface = generated::interface_by_name(global)?;
     let realm = agent.create_realm();
     let options = WindowOptions {
         secure_context,
         worker: true,
+        shared,
     };
     let state = Rc::new(RealmState::new(realm, options));
     STATES.with(|s| {

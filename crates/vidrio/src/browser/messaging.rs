@@ -100,7 +100,7 @@ pub fn ship_port(agent: &mut Agent, o: Object) -> Option<PortId> {
 }
 
 /// A new `MessagePort` object in the realm of `state` (no port yet).
-fn new_port_object(agent: &mut Agent, state: &Rc<RealmState>) -> (Object, u64) {
+pub fn new_port_object(agent: &mut Agent, state: &Rc<RealmState>) -> (Object, u64) {
     let target = state.next_target.get();
     state.next_target.set(target + 1);
     let iface =
@@ -152,11 +152,18 @@ pub fn new_channel(agent: &mut Agent, state: &Rc<RealmState>) -> (Object, Object
     (a, b)
 }
 
-/// The outside and inside ports of a new dedicated worker: the outside
-/// one belongs to the `Worker` object `object` (target `target` of
-/// `realm`) and is enabled; the inside one has no object until the
-/// worker's global exists ([`bind_port`]).
-pub fn entangled_pair(realm: Realm, object: Object, target: u64) -> (PortId, PortId) {
+/// Two entangled ports: the first belongs to `object` (target `target` of
+/// `realm`) and is enabled if `enabled`; the second has no object until
+/// it gets one ([`bind_port`], [`port_object`]). A dedicated worker's
+/// outside port is the `Worker` object (enabled) and its inside port the
+/// global; a shared worker's connection is a `MessagePort` and the port
+/// of the `connect` event.
+pub fn entangled_pair(
+    realm: Realm,
+    object: Object,
+    target: u64,
+    enabled: bool,
+) -> (PortId, PortId) {
     let Some(ua) = super::ua() else {
         return (0, 0);
     };
@@ -175,7 +182,7 @@ pub fn entangled_pair(realm: Realm, object: Object, target: u64) -> (PortId, Por
                 realm,
                 object,
                 target,
-                enabled: id == outside,
+                enabled: enabled && id == outside,
                 closed: false,
                 queue: VecDeque::new(),
             },
@@ -407,7 +414,7 @@ impl TaskRun for PortMessageTask {
 }
 
 /// A frozen array of `items` in `realm`.
-fn frozen_array(agent: &mut Agent, realm: Realm, items: &[Object]) -> Value {
+pub fn frozen_array(agent: &mut Agent, realm: Realm, items: &[Object]) -> Value {
     let values: Vec<Value> = items.iter().map(|o| Value::Object(*o)).collect();
     in_realm(agent, realm, |agent| {
         let a = vjs::ops::create_array_from_list(agent, &values);

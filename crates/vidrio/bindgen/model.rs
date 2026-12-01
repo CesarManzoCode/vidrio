@@ -32,6 +32,8 @@ pub struct Iface {
     pub exposed: bool,
     /// Exposed in `DedicatedWorkerGlobalScope`.
     pub exposed_worker: bool,
+    /// Exposed in `SharedWorkerGlobalScope`.
+    pub exposed_shared: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,12 +88,13 @@ pub fn exposed_in_window(ext: &[ExtAttr]) -> Option<bool> {
     })
 }
 
-/// True if `[Exposed]` names `Worker`, `DedicatedWorker` or `*`.
-pub fn exposed_in_worker(ext: &[ExtAttr]) -> bool {
+/// True if `[Exposed]` names `Worker`, `kind` (`DedicatedWorker` or
+/// `SharedWorker`) or `*`.
+pub fn exposed_in_worker(ext: &[ExtAttr], kind: &str) -> bool {
     let Some(a) = find_ext(ext, "Exposed") else {
         return false;
     };
-    let worker = |g: &String| g == "Worker" || g == "DedicatedWorker";
+    let worker = |g: &String| g == "Worker" || g == kind;
     match &a.value {
         ExtValue::Wildcard => true,
         ExtValue::Ident(g) => worker(g),
@@ -151,7 +154,8 @@ impl Model {
                         continue;
                     }
                     let exposed = exposed_in_window(&ext).unwrap_or(true);
-                    let exposed_worker = exposed_in_worker(&ext);
+                    let exposed_worker = exposed_in_worker(&ext, "DedicatedWorker");
+                    let exposed_shared = exposed_in_worker(&ext, "SharedWorker");
                     let secure = has_ext(&ext, "SecureContext");
                     let owned = members
                         .into_iter()
@@ -173,6 +177,7 @@ impl Model {
                         members: owned,
                         exposed,
                         exposed_worker,
+                        exposed_shared,
                     });
                 }
                 Definition::Dictionary {
@@ -426,7 +431,7 @@ mod tests {
             ]
         );
         let worker_only = &model.interfaces[model.interface("WorkerOnly").unwrap()];
-        assert!(!worker_only.exposed && worker_only.exposed_worker);
+        assert!(!worker_only.exposed && worker_only.exposed_worker && worker_only.exposed_shared);
         assert!(!node.exposed_worker);
         let t = model.resolve(&Type {
             kind: TypeKind::Named("NodeOrString".into()),

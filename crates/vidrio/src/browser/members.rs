@@ -82,7 +82,8 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         "DOMStringMap" => string_map(agent, inv, member),
         "MessageChannel" => message_channel(agent, state, inv, member),
         "Worker" => super::worker::worker(agent, state, inv, member),
-        "WorkerGlobalScope" | "DedicatedWorkerGlobalScope" => {
+        "SharedWorker" => super::worker::shared_worker(agent, state, inv, member),
+        "WorkerGlobalScope" | "DedicatedWorkerGlobalScope" | "SharedWorkerGlobalScope" => {
             super::worker::global_scope(agent, state, inv, member)
         }
         "WorkerLocation" => location(agent, state, inv, member),

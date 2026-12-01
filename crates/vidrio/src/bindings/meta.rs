@@ -264,6 +264,8 @@ pub struct Interface {
     pub exposed: bool,
     /// Exposed in `DedicatedWorkerGlobalScope`.
     pub exposed_worker: bool,
+    /// Exposed in `SharedWorkerGlobalScope`.
+    pub exposed_shared: bool,
     pub secure_context: bool,
     pub global: bool,
     pub no_interface_object: bool,

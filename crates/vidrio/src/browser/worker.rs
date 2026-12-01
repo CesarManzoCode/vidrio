@@ -1,5 +1,6 @@
-//! Dedicated workers (HTML §10.2): `Worker`, `WorkerGlobalScope`,
-//! `DedicatedWorkerGlobalScope`, `importScripts`, `WorkerLocation`.
+//! Dedicated and shared workers (HTML §10.2): `Worker`, `SharedWorker`,
+//! `WorkerGlobalScope`, `DedicatedWorkerGlobalScope`,
+//! `SharedWorkerGlobalScope`, `importScripts`, `WorkerLocation`.
 //!
 //! A worker runs in its own realm of the one agent and on the one event
 //! loop of the user agent (vault/CONTRACT.md §3.2 keeps a single heap):
@@ -10,7 +11,9 @@
 //! the DOM state of its event targets. The `Worker` object and the global
 //! talk through two entangled ports of [`super::messaging`], the outside
 //! port (whose object is the `Worker`) and the inside port (whose object
-//! is the global).
+//! is the global). A shared worker is found again by its URL and name;
+//! each `new SharedWorker()` entangles its `port` with a new port that
+//! the worker's global receives in a `connect` event.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -32,8 +35,13 @@ use crate::url::Url;
 
 type R = JsResult<IdlValue>;
 
-/// A dedicated worker of the user agent.
+/// A worker of the user agent.
 pub struct WorkerRecord {
+    /// A shared worker.
+    pub shared: bool,
+    /// The ports of the shared worker's connections that wait for its
+    /// script to run.
+    pub pending: Vec<PortId>,
     /// The realm of the `Worker` object.
     pub owner: Realm,
     /// The `Worker` object's event target id in the owner realm.
@@ -50,7 +58,7 @@ pub struct WorkerRecord {
     pub closing: bool,
 }
 
-/// Every dedicated worker that has not been discarded.
+/// Every worker that has not been discarded.
 #[derive(Default)]
 pub struct Workers {
     pub list: RefCell<Vec<WorkerRecord>>,
@@ -161,8 +169,10 @@ fn construct(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> R {
     state.next_target.set(target + 1);
     let o = platform::create(agent, state, inv.iface, Native::EventTarget(target), proto);
     state.targets.borrow_mut().insert(target, o);
-    let (outside, inside) = messaging::entangled_pair(state.realm, o, target);
+    let (outside, inside) = messaging::entangled_pair(state.realm, o, target, true);
     ua.workers.list.borrow_mut().push(WorkerRecord {
+        shared: false,
+        pending: Vec::new(),
         owner: state.realm,
         target,
         outside,
@@ -255,7 +265,9 @@ fn run_worker(
     };
     let doc: DocRef = Rc::new(RefCell::new(d));
     let secure = crate::bindings::state_of(agent, owner).is_some_and(|s| s.options.secure_context);
-    let Some(realm) = crate::bindings::create_worker_realm(agent, doc.clone(), secure) else {
+    let shared = ua.workers.list.borrow()[i].shared;
+    let Some(realm) = crate::bindings::create_worker_realm(agent, doc.clone(), secure, shared)
+    else {
         return;
     };
     let Some(state) = crate::bindings::state_of(agent, realm) else {
@@ -268,12 +280,169 @@ fn run_worker(
         list[i].document = Some(doc);
         (list[i].inside, state.global.get())
     };
+    if shared {
+        let source = crate::encoding::decode(&body, crate::encoding::Encoding::Utf8).0;
+        super::script::run_classic_source(agent, &state, &source, Some(&url.href()));
+        let pending = std::mem::take(&mut ua.workers.list.borrow_mut()[i].pending);
+        for port in pending {
+            connect(agent, realm, port);
+        }
+        return;
+    }
     if let Some(g) = global {
         messaging::bind_port(inside, realm, g, 0);
     }
     let source = crate::encoding::decode(&body, crate::encoding::Encoding::Utf8).0;
     super::script::run_classic_source(agent, &state, &source, Some(&url.href()));
     messaging::enable(&ua, inside);
+}
+
+// ----- the SharedWorker object ----------------------------------------------------------
+
+/// The members of `SharedWorker`.
+pub fn shared_worker(
+    agent: &mut Agent,
+    state: &Rc<RealmState>,
+    inv: &Invocation,
+    member: &str,
+) -> Option<R> {
+    Some(match member {
+        "constructor" => construct_shared(agent, state, inv),
+        "get_port" => {
+            Ok(inv
+                .this
+                .as_ref()
+                .and_then(|p| p.get().slot("port"))
+                .map_or(IdlValue::Null, |v| match v {
+                    Value::Object(o) => IdlValue::Object(o),
+                    _ => IdlValue::Null,
+                }))
+        }
+        _ => return None,
+    })
+}
+
+/// `new SharedWorker(scriptURL, options)` (HTML §10.2.6.4): the worker of
+/// the same URL, name and origin if it runs, a new one otherwise.
+fn construct_shared(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> R {
+    let Some(ua) = super::ua() else {
+        return agent.type_error("no user agent");
+    };
+    let Some(doc) = state.document() else {
+        return agent.type_error("no document");
+    };
+    let base = super::document::base_url(&doc);
+    let Ok(url) = Url::parse(&inv.str(0), Some(&base)) else {
+        return dom(agent, DomException::SyntaxError);
+    };
+    let (name, module) = match inv.arg(1) {
+        IdlValue::Dictionary(d) => (
+            d.str("name").unwrap_or_default().to_string(),
+            d.str("type") == Some("module"),
+        ),
+        IdlValue::String(s) => (s.clone(), false),
+        _ => (String::new(), false),
+    };
+    let proto = proto_from_new_target(agent, inv.new_target, inv.iface)?;
+    let target = state.next_target.get();
+    state.next_target.set(target + 1);
+    let o = platform::create(agent, state, inv.iface, Native::EventTarget(target), proto);
+    state.targets.borrow_mut().insert(target, o);
+    let (port, port_target) = messaging::new_port_object(agent, state);
+    let (_, remote) = messaging::entangled_pair(state.realm, port, port_target, false);
+    if let Some(p) = platform::platform_ref(agent, Value::Object(o)) {
+        p.get().set_slot("port", Value::Object(port));
+    }
+    let origin = doc.borrow().origin.clone();
+    let existing = {
+        let mut list = ua.workers.list.borrow_mut();
+        let found = list.iter_mut().find(|w| {
+            w.shared
+                && !w.closing
+                && w.url == url
+                && w.name == name
+                && w.document
+                    .as_ref()
+                    .is_none_or(|d| d.borrow().origin.same_origin(&origin))
+        });
+        match found {
+            Some(w) => {
+                if w.realm.is_none() {
+                    w.pending.push(remote);
+                }
+                Some(w.realm)
+            }
+            None => None,
+        }
+    };
+    match existing {
+        Some(Some(realm)) => {
+            let worker_doc = crate::bindings::state_of(agent, realm).and_then(|s| s.document());
+            queue_task(TaskSource::DomManipulation, worker_doc, move |agent| {
+                connect(agent, realm, remote)
+            });
+        }
+        Some(None) => {}
+        None => {
+            // The identity of the worker: a port pair that carries no
+            // messages (they go through the connections' ports).
+            let (outside, inside) = messaging::entangled_pair(state.realm, o, target, false);
+            ua.workers.list.borrow_mut().push(WorkerRecord {
+                shared: true,
+                pending: vec![remote],
+                owner: state.realm,
+                target,
+                outside,
+                inside,
+                url: url.clone(),
+                name,
+                realm: None,
+                document: None,
+                closing: false,
+            });
+            let client = doc.borrow().url.clone();
+            let owner = state.realm;
+            queue_task(TaskSource::Networking, Some(doc), move |agent| {
+                run_worker(agent, owner, outside, url, origin, client, module)
+            });
+        }
+    }
+    Ok(IdlValue::Object(o))
+}
+
+/// Gives the port `remote` of a new connection to the shared worker of
+/// `realm`: a `connect` event at its global with the port as source.
+fn connect(agent: &mut Agent, realm: Realm, remote: PortId) {
+    let Some(state) = crate::bindings::state_of(agent, realm) else {
+        return;
+    };
+    let port = messaging::port_object(agent, &state, remote);
+    let ports = messaging::frozen_array(agent, realm, &[port]);
+    let empty = Value::String(agent.heap.alloc_str(""));
+    let keep = Rc::new(super::window::Roots(vec![
+        Value::Object(port),
+        ports,
+        empty,
+    ]));
+    let root = agent
+        .heap
+        .add_root_set(keep.clone() as Rc<dyn vjs::gc::Trace>);
+    fire_at(
+        agent,
+        &state,
+        Target::Window,
+        "connect",
+        EventInterface::Other("MessageEvent"),
+        EventInit::default(),
+        &[
+            ("data", empty),
+            ("origin", empty),
+            ("lastEventId", empty),
+            ("source", Value::Object(port)),
+            ("ports", ports),
+        ],
+    );
+    agent.heap.remove_root_set(root);
 }
 
 /// Fires an event at the `Worker` object of the worker whose outside port
@@ -596,6 +765,28 @@ mod tests {
         );
         b.run_until_idle(Duration::from_secs(5));
         assert_eq!(b.evaluate_to_string(id, "got"), "hi");
+    }
+
+    #[test]
+    fn shared_worker_connections() {
+        let mut b = browser();
+        let id = b.open("about:blank").unwrap();
+        b.run_until_idle(Duration::from_secs(5));
+        b.evaluate_to_string(
+            id,
+            "var got = []; var src = 'data:text/javascript,var n = 0; onconnect = e => { n++; \
+             var p = e.source; p.onmessage = m => p.postMessage([m.data, n, e.ports[0] === p, \
+             self instanceof SharedWorkerGlobalScope, typeof postMessage].join())}'; \
+             var a = new SharedWorker(src, 'w'); a.port.onmessage = e => got.push(e.data); \
+             a.port.postMessage('one'); \
+             var b = new SharedWorker(src, {name: 'w'}); b.port.onmessage = e => got.push(e.data); \
+             b.port.postMessage('two');",
+        );
+        b.run_until_idle(Duration::from_secs(5));
+        assert_eq!(
+            b.evaluate_to_string(id, "got.sort().join('|')"),
+            "one,2,true,true,undefined|two,2,true,true,undefined"
+        );
     }
 
     #[test]

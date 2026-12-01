@@ -165,7 +165,9 @@ pub fn install_global(agent: &mut Agent, state: &Rc<RealmState>, global_iface: I
 
 /// Whether the realm's global exposes the interface `def`.
 fn exposed(state: &RealmState, def: &super::meta::Interface) -> bool {
-    if state.options.worker {
+    if state.options.shared {
+        def.exposed_shared
+    } else if state.options.worker {
         def.exposed_worker
     } else {
         def.exposed

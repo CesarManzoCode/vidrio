@@ -196,6 +196,7 @@ pub fn install_document(
         WindowOptions {
             secure_context: secure,
             worker: false,
+            shared: false,
         },
         Some(ctx.proxy),
         Some(ctx.id),
