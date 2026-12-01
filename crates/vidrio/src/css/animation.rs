@@ -172,7 +172,9 @@ impl Easing {
     pub fn apply(&self, x: f64, before: bool) -> f64 {
         match *self {
             Easing::Linear => x,
-            Easing::CubicBezier(x1, y1, x2, y2) => cubic_bezier(x1, y1, x2, y2, x),
+            // Single precision, as the engines the tests come from: a
+            // value that is 0.3 up to rounding interpolates as 0.3.
+            Easing::CubicBezier(x1, y1, x2, y2) => cubic_bezier(x1, y1, x2, y2, x) as f32 as f64,
             Easing::Steps(n, start, end) => {
                 let n = f64::from(n);
                 let mut step = (x * n).floor();
@@ -1461,6 +1463,31 @@ mod tests {
              [getComputedStyle(t).aspectRatio, getComputedStyle(t).letterSpacing, getComputedStyle(t).borderLeftWidth].join('|')",
         );
         assert_eq!(r, "1 / 1|10px|13px");
+    }
+
+    #[test]
+    fn inline_easings_keep_their_precision() {
+        // 30% of the way from black to orange, through a curve whose
+        // numbers do not survive six significant digits.
+        let r = run(
+            "var e = document.createElement('div'); document.body.append(e); \
+             e.style.color = 'black'; getComputedStyle(e).color; var b = (8 * 0.3 - 1) / 6; \
+             e.style.transitionDuration = '100s'; e.style.transitionDelay = '-50s'; \
+             e.style.transitionTimingFunction = 'cubic-bezier(0, ' + b + ', 1, ' + b + ')'; \
+             e.style.transitionProperty = 'color'; e.style.color = 'orange'; getComputedStyle(e).color + '|' + e.style.transitionTimingFunction",
+        );
+        assert_eq!(
+            r,
+            "rgb(77, 50, 0)|cubic-bezier(0, 0.2333333333333333, 1, 0.2333333333333333)"
+        );
+    }
+
+    #[test]
+    fn bezier_progress_rounds_as_single_precision() {
+        // (8 × 0.3 - 1) / 6 in the curve gives 0.29999999999999993 at 0.5.
+        let b = (8.0 * 0.3 - 1.0) / 6.0;
+        let e = Easing::CubicBezier(0.0, b, 1.0, b);
+        assert_eq!(e.apply(0.5, false), 0.3_f32 as f64);
     }
 
     #[test]

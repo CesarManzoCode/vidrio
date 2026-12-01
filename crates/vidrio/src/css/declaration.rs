@@ -1345,9 +1345,31 @@ fn canonical_value(name: &str, value: &[Token]) -> Option<Vec<Token>> {
     }
     match grammar::specified(name, value) {
         None => Some(value.to_vec()),
+        Some(Some(text)) if name.ends_with("-timing-function") => {
+            Some(precise_numbers(tokenize(&text), value))
+        }
         Some(Some(text)) => Some(tokenize(&text)),
         Some(None) => None,
     }
+}
+
+/// `canonical` with the numbers of `original` that it rounded: an easing
+/// keeps the precision it was given (its curve sits on rounding
+/// boundaries in the interpolation tests).
+fn precise_numbers(mut canonical: Vec<Token>, original: &[Token]) -> Vec<Token> {
+    let mut given = original.iter().filter_map(|t| match t {
+        Token::Number(n) => Some(n.value),
+        _ => None,
+    });
+    for t in &mut canonical {
+        if let Token::Number(n) = t {
+            match given.next() {
+                Some(v) if (v - n.value).abs() <= 1e-5 * v.abs().max(1.0) => n.value = v,
+                _ => return canonical,
+            }
+        }
+    }
+    canonical
 }
 
 impl DeclarationBlock {
