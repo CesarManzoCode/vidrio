@@ -635,10 +635,7 @@ fn is_sides(name: &str) -> bool {
 
 /// The values of a sides property as four sides (and `fill`).
 fn four_sides(v: &[Value]) -> Vec<Value> {
-    let (sides, rest): (Vec<Value>, Vec<Value>) = v
-        .iter()
-        .cloned()
-        .partition(|x| !matches!(x, Value::Keyword(_)));
+    let (sides, rest): (Vec<Value>, Vec<Value>) = v.iter().cloned().partition(|x| !is_fill(x));
     let get = |i: usize| sides.get(i).cloned();
     let t = get(0);
     let r = get(1).or_else(|| t.clone());
@@ -649,10 +646,14 @@ fn four_sides(v: &[Value]) -> Vec<Value> {
     out
 }
 
+/// The `fill` of `border-image-slice` (`auto` is a side value).
+fn is_fill(v: &Value) -> bool {
+    matches!(v, Value::Keyword(k) if k == "fill")
+}
+
 /// The shortest form of four sides.
 fn short_sides(v: Vec<Value>) -> Vec<Value> {
-    let (mut sides, rest): (Vec<Value>, Vec<Value>) =
-        v.into_iter().partition(|x| !matches!(x, Value::Keyword(_)));
+    let (mut sides, rest): (Vec<Value>, Vec<Value>) = v.into_iter().partition(|x| !is_fill(x));
     if sides.len() == 4 {
         if sides[3] == sides[1] {
             sides.pop();
@@ -1395,14 +1396,18 @@ mod tests {
              document.head.append(s); \
              var a = document.createElement('div'); document.body.append(a); \
              a.style.borderImageWidth = '1 2 3 4'; a.style.animation = 'c 100s linear -25s'; \
+             var e = document.createElement('div'); document.body.append(e); \
+             e.style.borderImageWidth = '10px auto auto 20'; e.style.transition = 'border-image-width 100s linear -30s'; \
+             getComputedStyle(e).borderImageWidth; e.style.borderImageWidth = '110px auto auto 120'; \
              var b = document.createElement('div'); document.body.append(b); \
              b.style.width = '5px'; b.style.animation = 'w 100s linear -50s'; b.style.animationComposition = 'add'; \
              var c = document.createElement('div'); document.body.append(c); \
              c.style.boxShadow = '0px 0px blue'; c.style.animation = 'h 100s linear -50s'; c.style.animationComposition = 'add'; \
-             [getComputedStyle(a).borderImageWidth, getComputedStyle(b).width, getComputedStyle(c).boxShadow].join('|')");
+             [getComputedStyle(a).borderImageWidth, getComputedStyle(b).width, getComputedStyle(c).boxShadow, \
+             getComputedStyle(e).borderImageWidth].join('|')");
         assert_eq!(
             r,
-            "27 29 31 33|25px|rgb(0, 0, 255) 0px 0px, rgb(255, 0, 0) 2px 2px"
+            "27 29 31 33|25px|rgb(0, 0, 255) 0px 0px, rgb(255, 0, 0) 2px 2px|40px auto auto 50"
         );
     }
 }
