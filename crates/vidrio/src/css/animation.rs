@@ -554,7 +554,17 @@ pub fn interpolate(
         return interpolate_ratio(va, vb, t, style);
     }
     let (va, vb) = (as_animated(name, va), as_animated(name, vb));
+    let (va, vb) = if is_sides(name) {
+        (four_sides(&va), four_sides(&vb))
+    } else {
+        (va, vb)
+    };
     let values = interpolate_values(name, &va, &vb, t, style.color)?;
+    let values = if is_sides(name) {
+        short_sides(values)
+    } else {
+        values
+    };
     // The end points are the values themselves.
     if t == 0.0 {
         return Some(a.clone());
@@ -613,6 +623,147 @@ fn interpolate_ratio(a: &[Value], b: &[Value], t: f64, style: &ComputedStyle) ->
     let r = (ra.ln() + (rb.ln() - ra.ln()) * t).exp();
     let text = format!("{}{} / 1", if auto_a { "auto " } else { "" }, number(r));
     super::style::compute_text("aspect-ratio", &text, &super::style::context_of(style))
+}
+
+/// Properties of one to four values for the four sides.
+fn is_sides(name: &str) -> bool {
+    matches!(
+        name,
+        "border-image-width" | "border-image-slice" | "border-image-outset"
+    )
+}
+
+/// The values of a sides property as four sides (and `fill`).
+fn four_sides(v: &[Value]) -> Vec<Value> {
+    let (sides, rest): (Vec<Value>, Vec<Value>) = v
+        .iter()
+        .cloned()
+        .partition(|x| !matches!(x, Value::Keyword(_)));
+    let get = |i: usize| sides.get(i).cloned();
+    let t = get(0);
+    let r = get(1).or_else(|| t.clone());
+    let b = get(2).or_else(|| t.clone());
+    let l = get(3).or_else(|| r.clone());
+    let mut out: Vec<Value> = [t, r, b, l].into_iter().flatten().collect();
+    out.extend(rest);
+    out
+}
+
+/// The shortest form of four sides.
+fn short_sides(v: Vec<Value>) -> Vec<Value> {
+    let (mut sides, rest): (Vec<Value>, Vec<Value>) =
+        v.into_iter().partition(|x| !matches!(x, Value::Keyword(_)));
+    if sides.len() == 4 {
+        if sides[3] == sides[1] {
+            sides.pop();
+            if sides[2] == sides[0] {
+                sides.pop();
+                if sides[1] == sides[0] {
+                    sides.pop();
+                }
+            }
+        }
+    }
+    sides.extend(rest);
+    sides
+}
+
+/// The sum of two components (css-values-4 §3.6, addition); `None` if
+/// they do not add.
+fn add_value(a: &Value, b: &Value) -> Option<Value> {
+    Some(match (a, b) {
+        (Value::Number(x), Value::Number(y)) => Value::Number(x + y),
+        (Value::Integer(x), Value::Integer(y)) => Value::Integer(x + y),
+        (Value::Percentage(x), Value::Percentage(y)) => Value::Percentage(x + y),
+        (Value::Dimension(x, u), Value::Dimension(y, v)) if u == v => {
+            Value::Dimension(x + y, u.clone())
+        }
+        (Value::Dimension(_, u), _) | (_, Value::Dimension(_, u)) if u == "fr" => return None,
+        (
+            Value::Dimension(..) | Value::Percentage(_) | Value::Math(_),
+            Value::Dimension(..) | Value::Percentage(_) | Value::Math(_),
+        ) => Value::Raw(tokenize(&format!("calc({} + {})", a.to_css(), b.to_css()))),
+        (Value::Function(f, xs), Value::Function(g, ys)) if f == g && xs.len() == ys.len() => {
+            let args = xs
+                .iter()
+                .zip(ys)
+                .map(|(x, y)| {
+                    if x == y && !numeric_like(x) {
+                        Some(x.clone())
+                    } else {
+                        add_value(x, y)
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Value::Function(f.clone(), args)
+        }
+        _ if a == b && !numeric_like(a) => a.clone(),
+        _ => return None,
+    })
+}
+
+fn numeric_like(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Number(_)
+            | Value::Integer(_)
+            | Value::Percentage(_)
+            | Value::Dimension(..)
+            | Value::Math(_)
+            | Value::Color(_)
+    )
+}
+
+/// A keyframe value composited onto the underlying value with `add` or
+/// (if `accumulate`) `accumulate` (web-animations-1 §5.4.4); `None` if
+/// the pair does not add, which replaces.
+fn compose(
+    name: &str,
+    underlying: &CValue,
+    value: &CValue,
+    accumulate: bool,
+    style: &ComputedStyle,
+) -> Option<CValue> {
+    let (Some(u), Some(v)) = (&underlying.values, &value.values) else {
+        return None;
+    };
+    let none = |x: &[Value]| matches!(x, [Value::Keyword(k)] if k == "none");
+    let values =
+        if is_shadow(name) && (!accumulate || split_commas(u).len() != split_commas(v).len()) {
+            // Shadow lists add by concatenation.
+            match (none(u), none(v)) {
+                (true, _) => v.clone(),
+                (_, true) => u.clone(),
+                _ => {
+                    let mut out = u.clone();
+                    out.push(Value::Comma);
+                    out.extend(v.iter().cloned());
+                    out
+                }
+            }
+        } else {
+            let (u, v) = if is_sides(name) {
+                (four_sides(u), four_sides(v))
+            } else {
+                (u.clone(), v.clone())
+            };
+            if u.len() != v.len() {
+                return None;
+            }
+            let sum: Vec<Value> = u
+                .iter()
+                .zip(&v)
+                .map(|(a, b)| add_value(a, b))
+                .collect::<Option<Vec<_>>>()?;
+            if is_sides(name) {
+                short_sides(sum)
+            } else {
+                sum
+            }
+        };
+    let ctx = super::style::context_of(style);
+    super::style::compute_text(name, &serialize_list(&values), &ctx)
+        .or_else(|| super::style::compute_text(name, &serialize_list(&with_calc(&values)), &ctx))
 }
 
 /// [`interpolate`], or the discrete flip at the middle.
@@ -748,6 +899,7 @@ impl Animator {
         let directions = list(&style, "animation-direction");
         let fills = list(&style, "animation-fill-mode");
         let states = list(&style, "animation-play-state");
+        let composites = list(&style, "animation-composition");
         let underlying = style.clone();
         let mut out = style;
         let mut live = Vec::new();
@@ -810,13 +962,13 @@ impl Animator {
                 p = 1.0 - p;
             }
             let easing = Easing::from_values(at(&easings, i));
+            let composite = keyword_at(&composites, i).unwrap_or("replace").to_string();
             out = self.apply_keyframes(
                 doc,
                 element,
                 &kf,
-                p,
-                before,
-                &easing,
+                (p, before),
+                (&easing, &composite),
                 &underlying,
                 out,
                 parent,
@@ -834,9 +986,8 @@ impl Animator {
         doc: &Document,
         element: NodeId,
         kf: &Keyframes,
-        p: f64,
-        before: bool,
-        easing: &Easing,
+        (p, before): (f64, bool),
+        (easing, composite): (&Easing, &str),
         underlying: &ComputedStyle,
         mut out: ComputedStyle,
         parent: &ComputedStyle,
@@ -858,6 +1009,14 @@ impl Animator {
                 })
                 .and_then(|v| v.values)
                 .map(|v| Easing::from_values(&v));
+            let frame_composite = frame
+                .block
+                .declarations
+                .iter()
+                .find(|d| d.name == "animation-composition")
+                .and_then(|d| super::style::compute_tokens("animation-composition", &d.value, &ctx))
+                .map(|v| v.text)
+                .unwrap_or_else(|| composite.to_string());
             for d in &frame.block.declarations {
                 let name = properties::logical_to_physical(&d.name, &wm, rtl).unwrap_or(&d.name);
                 let Some(prop) = properties::property(name) else {
@@ -866,11 +1025,19 @@ impl Animator {
                 if not_animatable(prop.name) {
                     continue;
                 }
-                let Some(v) = super::style::keyframe_value(
+                let Some(mut v) = super::style::keyframe_value(
                     doc, element, d, prop.name, underlying, parent, &ctx,
                 ) else {
                     continue;
                 };
+                if frame_composite != "replace" {
+                    if let Some(u) = underlying.get(prop.name) {
+                        let accumulate = frame_composite == "accumulate";
+                        if let Some(c) = compose(prop.name, u, &v, accumulate, underlying) {
+                            v = c;
+                        }
+                    }
+                }
                 for o in &frame.offsets {
                     let list = by_property.entry(prop.name).or_default();
                     list.retain(|(x, _, _)| x != o);
@@ -1216,5 +1383,26 @@ mod tests {
              [getComputedStyle(t).aspectRatio, getComputedStyle(t).letterSpacing, getComputedStyle(t).borderLeftWidth].join('|')",
         );
         assert_eq!(r, "1 / 1|10px|13px");
+    }
+
+    #[test]
+    fn keyframes_compose_with_the_underlying_value() {
+        let r = run("var s = document.createElement('style'); \
+             s.textContent = '@keyframes c { from { border-image-width: 1 2 3 4; animation-composition: add } \
+             to { border-image-width: 101 102 103 104; animation-composition: add } } \
+             @keyframes w { from { width: 10px } to { width: 30px } } \
+             @keyframes h { from { box-shadow: 1px 1px red } to { box-shadow: 3px 3px red } }'; \
+             document.head.append(s); \
+             var a = document.createElement('div'); document.body.append(a); \
+             a.style.borderImageWidth = '1 2 3 4'; a.style.animation = 'c 100s linear -25s'; \
+             var b = document.createElement('div'); document.body.append(b); \
+             b.style.width = '5px'; b.style.animation = 'w 100s linear -50s'; b.style.animationComposition = 'add'; \
+             var c = document.createElement('div'); document.body.append(c); \
+             c.style.boxShadow = '0px 0px blue'; c.style.animation = 'h 100s linear -50s'; c.style.animationComposition = 'add'; \
+             [getComputedStyle(a).borderImageWidth, getComputedStyle(b).width, getComputedStyle(c).boxShadow].join('|')");
+        assert_eq!(
+            r,
+            "27 29 31 33|25px|rgb(0, 0, 255) 0px 0px, rgb(255, 0, 0) 2px 2px"
+        );
     }
 }

@@ -223,6 +223,20 @@ fn aspect_ratio_with_min_height() {
 }
 
 #[test]
+fn declared_aspect_ratio_replaces_the_natural_one() {
+    // Every image here is 15×25. A declared ratio keeps the natural width
+    // and gives the height; `auto` keeps the natural ratio.
+    let Some((d, t)) = lay(concat!(
+        "<img id=a style='display:block; aspect-ratio:1/2'>",
+        "<img id=b style='display:block; aspect-ratio:auto 1/2'>",
+    )) else {
+        return;
+    };
+    assert_eq!(rect(&d, &t, "a"), r(0.0, 0.0, 15.0, 30.0));
+    assert_eq!(rect(&d, &t, "b"), r(0.0, 30.0, 15.0, 25.0));
+}
+
+#[test]
 fn stretch_limits_in_flow_and_absolute_boxes() {
     // `stretch` in `max-height`, `min-width` and `height`, and its
     // `-webkit-fill-available` alias: the containing block less margins,

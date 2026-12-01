@@ -387,6 +387,9 @@ pub(super) fn replaced_size(
         (Some(w), None) => (w, ratio.map_or(nh.unwrap_or(150.0), |q| w / q)),
         (None, Some(h)) => (ratio.map_or(nw.unwrap_or(300.0), |q| h * q), h),
         (None, None) => match (nw, nh, ratio) {
+            // A declared ratio (not `auto`) replaces the natural one: the
+            // natural width transfers through it (css-sizing-4 §5.1).
+            (Some(w), Some(_), Some(q)) if !auto => (w, w / q),
             (Some(w), Some(h), _) => (w, h),
             (Some(w), None, Some(q)) => (w, w / q),
             (None, Some(h), Some(q)) => (h * q, h),
