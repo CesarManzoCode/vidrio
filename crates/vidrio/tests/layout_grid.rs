@@ -271,3 +271,18 @@ fn abspos_descendants_take_the_grid_area_of_the_container() {
     assert_eq!(rect(&d, &t, "z"), r(110.0, 60.0, 210.0, 40.0));
     assert_eq!(rect(&d, &t, "y"), r(15.0, 0.0, 10.0, 10.0));
 }
+
+#[test]
+fn percentage_rows_resolve_against_the_intrinsic_height() {
+    // With an indefinite height the 60% row is `auto` for the
+    // container's height (two lines, 20px), then 60% of it.
+    let Some((d, t)) = lay(concat!(
+        "<div id=g style='display:grid;grid-template-rows:60%'>",
+        "<div id=a>X<br>X</div>",
+        "</div>",
+    )) else {
+        return;
+    };
+    assert_eq!(rect(&d, &t, "g"), r(0.0, 0.0, 800.0, 20.0));
+    assert_eq!(rect(&d, &t, "a"), r(0.0, 0.0, 800.0, 12.0));
+}

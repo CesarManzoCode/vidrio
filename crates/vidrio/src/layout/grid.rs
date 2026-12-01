@@ -104,6 +104,11 @@ impl TrackSize {
             fit: None,
         }
     }
+
+    fn has_percent(&self) -> bool {
+        let pct = |b: &Breadth| matches!(b, Breadth::Fixed(l) if l.has_percent());
+        pct(&self.min) || pct(&self.max) || self.fit.as_ref().is_some_and(|l| l.has_percent())
+    }
 }
 
 fn breadth(v: &Value) -> Option<Breadth> {
@@ -2621,6 +2626,11 @@ pub(super) fn layout(
         let total = g.axes[ROW].total();
         let content_h =
             cbh.unwrap_or_else(|| block::clamp_height(s, total, None, bp.vertical(), total));
+        // Percentages of an indefinite height sized the rows as `auto`;
+        // they then resolve against the height that gave (§7.2.1).
+        if cbh.is_none() && g.axes[ROW].tracks.iter().any(|t| t.size.has_percent()) {
+            g.size(ctx, ROW, Avail::Definite(content_h), (min_h, max_h));
+        }
         g.place_tracks(ROW, content_h);
         cbh.unwrap_or(total)
     };
