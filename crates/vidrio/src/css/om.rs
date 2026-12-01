@@ -548,7 +548,7 @@ fn style_rule(q: &RawQualifiedRule, ctx: Ctx, ns: &NamespaceMap) -> Option<RuleK
     if !selector_valid(&tokens, nested, ns) {
         return None;
     }
-    let selector = serialize_selector(&tokens);
+    let selector = serialize_selector_in(&tokens, ns);
     let mut style = DeclarationBlock::new(DeclContext::Style);
     let mut rest: &[BlockItem] = &q.block;
     if let Some(BlockItem::Declarations(decls)) = q.block.first() {
@@ -979,7 +979,7 @@ fn scope_selector(c: &ComponentValue, ns: &NamespaceMap) -> Option<String> {
     match c {
         ComponentValue::Block('(', inner) => {
             let tokens = to_tokens(trim(inner));
-            selector_valid(&tokens, true, ns).then(|| serialize_selector(&tokens))
+            selector_valid(&tokens, true, ns).then(|| serialize_selector_in(&tokens, ns))
         }
         _ => None,
     }
@@ -1111,6 +1111,55 @@ pub fn serialize_selector(tokens: &[Token]) -> String {
         .map(|p| serialize_complex(trim_tokens(p)))
         .collect();
     parts.join(", ")
+}
+
+/// [`serialize_selector`] under the namespaces `ns` (CSSOM §6.6.2): a
+/// prefix of the default namespace is left out, so is `*|` without a
+/// default namespace, and a universal selector without a prefix
+/// before other simple selectors.
+pub fn serialize_selector_in(tokens: &[Token], ns: &NamespaceMap) -> String {
+    let names = |t: Option<&Token>| matches!(t, Some(Token::Ident(_) | Token::Delim('*')));
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        let bar_next = tokens.get(i + 1) == Some(&Token::Delim('|')) && names(tokens.get(i + 2));
+        match &tokens[i] {
+            Token::LeftBracket | Token::Function(_) | Token::LeftParen => depth += 1,
+            Token::RightBracket | Token::RightParen => depth = depth.saturating_sub(1),
+            Token::Delim('*') if depth == 0 && bar_next && ns.default.is_none() => {
+                i += 2;
+                continue;
+            }
+            Token::Ident(p) if depth == 0 && bar_next => {
+                let found = ns.prefixes.iter().find(|(q, _)| q == p).map(|(_, n)| *n);
+                if found.is_some() && found == ns.default {
+                    i += 2;
+                    continue;
+                }
+            }
+            Token::Delim('*')
+                if depth == 0
+                    && out.last() != Some(&Token::Delim('|'))
+                    && matches!(
+                        tokens.get(i + 1),
+                        Some(
+                            Token::Delim('.')
+                                | Token::Hash { .. }
+                                | Token::Colon
+                                | Token::LeftBracket
+                        )
+                    ) =>
+            {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    serialize_selector(&out)
 }
 
 fn serialize_complex(tokens: &[Token]) -> String {
@@ -1647,7 +1696,7 @@ pub fn set_selector_text(rule: &RuleRef, text: &str) {
             let tokens: Vec<Token> = tokenize(text);
             let tokens = trim_tokens(&tokens);
             if selector_valid(tokens, nested, &ns) {
-                *selector = serialize_selector(tokens);
+                *selector = serialize_selector_in(tokens, &ns);
             }
         }
         RuleKind::Page { selector, .. } => {
@@ -1860,6 +1909,17 @@ mod tests {
             .iter()
             .map(|r| serialize_rule(&r.borrow()))
             .collect()
+    }
+
+    #[test]
+    fn selectors_serialize_under_their_namespaces() {
+        let sheet = parse_sheet(
+            "@namespace ns url(ns); *|e, *|*, *.c, ns|e, |e, [*|a] {} \
+             @namespace url(d);",
+        );
+        assert_eq!(texts(&sheet)[1], "e, *, .c, ns|e, |e, [*|a] { }");
+        let sheet = parse_sheet("@namespace url(d); @namespace p url(d); *|e, p|e, p|*.c {}");
+        assert_eq!(texts(&sheet)[2], "*|e, e, .c { }");
     }
 
     #[test]
