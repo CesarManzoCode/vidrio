@@ -420,12 +420,13 @@ fn fetch_single(
                 let source = crate::encoding::utf8_decode(&r.body);
                 let host_defined: Option<Rc<str>> = Some(Rc::from(r.url.href().as_str()));
                 if module_type == "text" {
-                    Ok(Some(vjs::module::create_text_module(
-                        agent,
-                        realm,
-                        &source,
-                        host_defined,
-                    )))
+                    // A text module is the synthetic module of a JSON
+                    // module whose value is the source string.
+                    let json = json_string(&source);
+                    match vjs::module::create_json_module(agent, realm, &json, host_defined) {
+                        Ok(m) => Ok(Some(m)),
+                        Err(Throw(e)) => Err(e),
+                    }
                 } else if module_type == "json" {
                     if crate::mime::MimeType::parse(&essence).is_some_and(|m| m.is_json()) {
                         match vjs::module::create_json_module(agent, realm, &source, host_defined) {
@@ -801,4 +802,20 @@ mod tests {
         let x = a.imports.iter().find(|(k, _)| k == "x").unwrap();
         assert_eq!(x.1.as_ref().unwrap().href(), "http://a.test/1.js");
     }
+}
+
+/// `s` as a JSON string literal.
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
