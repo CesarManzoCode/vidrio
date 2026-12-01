@@ -478,10 +478,12 @@ pub fn opportunities(chars: &[char], opts: &[Options]) -> Vec<Break> {
             r = Break::Allowed;
         }
         // `line-break: loose` also allows breaks before small kana and
-        // the other CJ characters, and before iteration marks.
+        // the other CJ characters, before iteration marks, and before
+        // inseparable characters (css-text-3 §5.3).
         if r == Break::None
             && opt(i).strictness == Strictness::Loose
             && (cls[i] == LB_CJ
+                || cls[i] == LB_IN
                 || matches!(
                     chars[i],
                     '\u{3005}' | '\u{303B}' | '\u{309D}' | '\u{309E}' | '\u{30FD}' | '\u{30FE}'
@@ -508,6 +510,21 @@ mod tests {
             .filter(|(_, b)| **b != Break::None)
             .map(|(i, _)| i)
             .collect()
+    }
+
+    #[test]
+    fn loose_breaks_before_inseparable_characters() {
+        let chars: Vec<char> = "文文\u{2026}字".chars().collect();
+        let loose = vec![
+            Options {
+                strictness: Strictness::Loose,
+                ..Options::default()
+            };
+            chars.len()
+        ];
+        assert_eq!(opportunities(&chars, &loose)[2], Break::Allowed);
+        let normal = vec![Options::default(); chars.len()];
+        assert_eq!(opportunities(&chars, &normal)[2], Break::None);
     }
 
     #[test]
