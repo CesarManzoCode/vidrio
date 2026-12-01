@@ -1,6 +1,6 @@
 // vidrio: the CSSOM interfaces of other CSS specifications, copied from the
 // webref extracts of web-platform-tests (interfaces/*.idl): css-conditional,
-// css-cascade, css-cascade-6, css-fonts-5 (@font-face only),
+// css-cascade, css-cascade-6, css-fonts-5 (@font-face and @font-feature-values),
 // css-properties-values-api and css-nesting.
 
 // Source: css-conditional.idl
@@ -125,6 +125,29 @@ interface CSSFontFaceDescriptors : CSSStyleDeclaration {
   attribute [LegacyNullToEmptyString] CSSOMString subscriptSizeOverride;
   attribute [LegacyNullToEmptyString] CSSOMString subscript-size-override;
 };
+partial interface CSSRule {
+  const unsigned short FONT_FEATURE_VALUES_RULE = 14;
+};
+
+[Exposed=Window]
+interface CSSFontFeatureValuesRule : CSSRule {
+  attribute CSSOMString fontFamily;
+  readonly attribute CSSFontFeatureValuesMap annotation;
+  readonly attribute CSSFontFeatureValuesMap ornaments;
+  readonly attribute CSSFontFeatureValuesMap stylistic;
+  readonly attribute CSSFontFeatureValuesMap swash;
+  readonly attribute CSSFontFeatureValuesMap characterVariant;
+  readonly attribute CSSFontFeatureValuesMap styleset;
+  readonly attribute CSSFontFeatureValuesMap historicalForms;
+};
+
+[Exposed=Window]
+interface CSSFontFeatureValuesMap {
+  maplike<CSSOMString, sequence<unsigned long>>;
+  undefined set(CSSOMString featureValueName,
+    (unsigned long or sequence<unsigned long>) values);
+};
+
 [Exposed=Window]
 interface CSSFontFaceRule : CSSRule {
   [SameObject, PutForwards=cssText] readonly attribute CSSFontFaceDescriptors style;

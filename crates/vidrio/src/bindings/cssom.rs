@@ -126,7 +126,8 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         | "CSSScopeRule"
         | "CSSPropertyRule"
         | "CSSNestedDeclarations"
-        | "CSSFontFaceRule" => rule(agent, state, inv, member),
+        | "CSSFontFaceRule"
+        | "CSSFontFeatureValuesRule" => rule(agent, state, inv, member),
         "CSSStyleDeclaration" | "CSSStyleProperties"
             if inv
                 .this
@@ -572,6 +573,9 @@ fn rule(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation, member: &st
                 Some(IdlValue::opt_string((!v.is_empty()).then_some(v)))
             }
             ("get_namespaceURI", RuleKind::Namespace { uri, .. }) => Some(string(uri.clone())),
+            ("get_fontFamily", RuleKind::FontFeatureValues { families, .. }) => {
+                Some(string(families.clone()))
+            }
             ("get_prefix", RuleKind::Namespace { prefix, .. }) => Some(string(prefix.clone())),
             _ => None,
         }

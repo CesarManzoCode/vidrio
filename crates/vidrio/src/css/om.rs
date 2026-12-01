@@ -150,6 +150,13 @@ pub enum RuleKind {
     FontFace {
         style: DeclarationBlock,
     },
+    /// `@font-feature-values`: the serialized family names and the
+    /// feature value blocks (`@styleset`, …) with their named values, in
+    /// order of first appearance.
+    FontFeatureValues {
+        families: String,
+        blocks: Vec<(String, Vec<(String, Vec<u32>)>)>,
+    },
     Property {
         name: String,
         style: DeclarationBlock,
@@ -253,6 +260,7 @@ impl RuleKind {
             RuleKind::LayerStatement { .. } => "CSSLayerStatementRule",
             RuleKind::Namespace { .. } => "CSSNamespaceRule",
             RuleKind::FontFace { .. } => "CSSFontFaceRule",
+            RuleKind::FontFeatureValues { .. } => "CSSFontFeatureValuesRule",
             RuleKind::Property { .. } => "CSSPropertyRule",
             RuleKind::Scope { .. } => "CSSScopeRule",
             RuleKind::Page { .. } => "CSSPageRule",
@@ -271,6 +279,7 @@ impl RuleKind {
             RuleKind::Margin { .. } => 9,
             RuleKind::Namespace { .. } => 10,
             RuleKind::Supports { .. } => 12,
+            RuleKind::FontFeatureValues { .. } => 14,
             _ => 0,
         }
     }
@@ -644,6 +653,7 @@ fn at_rule(a: &RawAtRule, ctx: Ctx, ns: &NamespaceMap) -> Option<RuleKind> {
             })
         }
         "property" if ctx != Ctx::Nested => property_rule(a),
+        "font-feature-values" if ctx != Ctx::Nested => font_feature_values_rule(a),
         "scope" => {
             let block = a.block.as_ref()?;
             let (start, end) = scope_prelude(trim(&a.prelude), ns)?;
@@ -676,6 +686,132 @@ fn at_rule(a: &RawAtRule, ctx: Ctx, ns: &NamespaceMap) -> Option<RuleKind> {
         }
         _ => None,
     }
+}
+
+/// The feature value blocks of `@font-feature-values` and how many
+/// values each of their declarations takes (css-fonts-4 §6.9).
+const FEATURE_BLOCKS: &[(&str, usize, usize)] = &[
+    ("stylistic", 1, 1),
+    ("historical-forms", 1, 1),
+    ("styleset", 1, usize::MAX),
+    ("character-variant", 1, 2),
+    ("swash", 1, 1),
+    ("ornaments", 1, 1),
+    ("annotation", 1, 1),
+];
+
+/// The `<family-name>#` of an `@font-feature-values` prelude, serialized;
+/// `None` if it is invalid.
+fn feature_value_families(prelude: &[ComponentValue]) -> Option<String> {
+    let tokens = parser::to_tokens(prelude);
+    let mut names = Vec::new();
+    for part in tokens.split(|t| *t == Token::Comma) {
+        let significant: Vec<&Token> = part.iter().filter(|t| **t != Token::Whitespace).collect();
+        let name = match significant.as_slice() {
+            [Token::String(s)] => serialize_string(s),
+            [] => return None,
+            idents => {
+                let mut words = Vec::new();
+                for t in idents {
+                    let Token::Ident(w) = t else {
+                        return None;
+                    };
+                    if w.starts_with("--") {
+                        return None;
+                    }
+                    words.push(w.clone());
+                }
+                if let [w] = words.as_slice() {
+                    let lower = w.to_ascii_lowercase();
+                    let generic = matches!(
+                        lower.as_str(),
+                        "serif"
+                            | "sans-serif"
+                            | "cursive"
+                            | "fantasy"
+                            | "monospace"
+                            | "system-ui"
+                            | "emoji"
+                            | "math"
+                            | "fangsong"
+                            | "ui-serif"
+                            | "ui-sans-serif"
+                            | "ui-monospace"
+                            | "ui-rounded"
+                            | "default"
+                    );
+                    if generic || properties::is_css_wide_keyword(&lower) {
+                        return None;
+                    }
+                }
+                words
+                    .iter()
+                    .map(|w| serialize_identifier(w))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        };
+        names.push(name);
+    }
+    Some(names.join(", "))
+}
+
+/// The values of a feature value declaration: non-negative integers.
+fn feature_values(value: &[ComponentValue]) -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    for t in parser::to_tokens(value) {
+        match t {
+            Token::Whitespace => {}
+            Token::Number(n) if n.integer && n.value >= 0.0 => out.push(n.value as u32),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn font_feature_values_rule(a: &RawAtRule) -> Option<RuleKind> {
+    let block = a.block.as_ref()?;
+    let families = feature_value_families(trim(&a.prelude))?;
+    let mut blocks: Vec<(String, Vec<(String, Vec<u32>)>)> = Vec::new();
+    for item in block {
+        let BlockItem::Rule(RawRule::At(f)) = item else {
+            continue;
+        };
+        let feature = f.name.to_ascii_lowercase();
+        let Some(&(_, min, max)) = FEATURE_BLOCKS.iter().find(|(n, _, _)| *n == feature) else {
+            continue;
+        };
+        let Some(items) = &f.block else {
+            continue;
+        };
+        if !trim(&f.prelude).is_empty() {
+            continue;
+        }
+        let i = match blocks.iter().position(|(n, _)| *n == feature) {
+            Some(i) => i,
+            None => {
+                blocks.push((feature, Vec::new()));
+                blocks.len() - 1
+            }
+        };
+        for d in parser::declarations_of(items) {
+            if d.important {
+                continue;
+            }
+            let Some(values) = feature_values(&d.value) else {
+                continue;
+            };
+            if values.len() < min || values.len() > max {
+                continue;
+            }
+            let entries = &mut blocks[i].1;
+            match entries.iter_mut().find(|(n, _)| *n == d.name) {
+                Some(e) => e.1 = values,
+                None => entries.push((d.name.clone(), values)),
+            }
+        }
+    }
+    Some(RuleKind::FontFeatureValues { families, blocks })
 }
 
 /// The URL of an `@import` or `@namespace` prelude component.
@@ -1634,6 +1770,23 @@ pub fn serialize_rule(rule: &Rule) -> String {
             }
         }
         RuleKind::FontFace { style } => declarations_rule("@font-face", style),
+        RuleKind::FontFeatureValues { families, blocks } => {
+            let mut s = format!("@font-feature-values {families} {{");
+            for (feature, entries) in blocks {
+                s.push_str(&format!(" @{feature} {{"));
+                for (name, values) in entries {
+                    let v: Vec<String> = values.iter().map(u32::to_string).collect();
+                    s.push_str(&format!(
+                        " {}: {};",
+                        serialize_identifier(name),
+                        v.join(" ")
+                    ));
+                }
+                s.push_str(" }");
+            }
+            s.push_str(" }");
+            s
+        }
         RuleKind::Property { name, style } => {
             declarations_rule(&format!("@property {}", serialize_identifier(name)), style)
         }
@@ -1707,6 +1860,22 @@ mod tests {
             .iter()
             .map(|r| serialize_rule(&r.borrow()))
             .collect()
+    }
+
+    #[test]
+    fn font_feature_values_rules() {
+        let sheet = parse_sheet(
+            "@font-feature-values bongo, 'super bongo' { @styleset { a: 1 2; b: 1.5; a: 3; c: 4 } \
+             @swash { s: 1 2; t: 0 } @bogus { x: 1 } } \
+             @font-feature-values serif { @swash { s: 1 } } @font-feature-values x;",
+        );
+        assert_eq!(
+            texts(&sheet),
+            vec![
+                "@font-feature-values bongo, \"super bongo\" { @styleset { a: 3; c: 4; } @swash { t: 0; } }"
+            ]
+        );
+        assert_eq!(sheet.borrow().rules[0].borrow().kind.type_number(), 14);
     }
 
     #[test]
