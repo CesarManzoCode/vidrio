@@ -56,6 +56,7 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         "Location" => location(agent, state, inv, member),
         "History" => history(agent, state, inv, member),
         "Performance" => performance(agent, state, inv, member),
+        "NavigatorContentUtils" => protocol_handler(agent, state, inv, member),
         o if o.starts_with("Navigator") => navigator(agent, state, member),
         "Document" | "DocumentOrShadowRoot" => document(agent, state, inv, member),
         "HTMLScriptElement" => script_element(agent, inv, member),
@@ -828,6 +829,80 @@ fn push_state(
 }
 
 // ----- Navigator and Performance --------------------------------------------------------------
+
+/// The schemes a page may register a handler for without `web+`
+/// (HTML §8.9.1.3).
+const SAFELISTED_SCHEMES: &[&str] = &[
+    "bitcoin",
+    "cabal",
+    "dat",
+    "did",
+    "dweb",
+    "ethereum",
+    "ftp",
+    "ftps",
+    "geo",
+    "im",
+    "ipfs",
+    "ipns",
+    "irc",
+    "ircs",
+    "magnet",
+    "mailto",
+    "matrix",
+    "mms",
+    "news",
+    "nntp",
+    "openpgp4fpr",
+    "sftp",
+    "sip",
+    "sms",
+    "smsto",
+    "ssb",
+    "ssh",
+    "tel",
+    "urn",
+    "webcal",
+    "wtai",
+    "xmpp",
+];
+
+/// `registerProtocolHandler` and `unregisterProtocolHandler`: the
+/// "normalize protocol handler parameters" steps (HTML §8.9.1.3). vidrio
+/// keeps no handlers, so a valid call does nothing.
+fn protocol_handler(
+    agent: &mut Agent,
+    state: &Rc<RealmState>,
+    inv: &Invocation,
+    member: &str,
+) -> Option<R> {
+    if member != "registerProtocolHandler" && member != "unregisterProtocolHandler" {
+        return None;
+    }
+    let scheme = inv.str(0).to_ascii_lowercase();
+    let web = scheme
+        .strip_prefix("web+")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase()));
+    if !web && !SAFELISTED_SCHEMES.contains(&scheme.as_str()) {
+        return Some(dom(agent, DomException::SecurityError));
+    }
+    let url = inv.str(1);
+    if !url.contains("%s") {
+        return Some(dom(agent, DomException::SyntaxError));
+    }
+    let Ok(parsed) = Url::parse(&url, Some(&entry_base(state))) else {
+        return Some(dom(agent, DomException::SyntaxError));
+    };
+    let origin = state.document().map(|d| d.borrow().origin.clone());
+    let http = matches!(parsed.scheme.as_str(), "http" | "https");
+    if !http
+        || !origin.is_some_and(|o| o.same_origin(&parsed.origin()))
+        || !state.options.secure_context
+    {
+        return Some(dom(agent, DomException::SecurityError));
+    }
+    Some(Ok(IdlValue::Undefined))
+}
 
 fn navigator(_agent: &mut Agent, state: &Rc<RealmState>, member: &str) -> Option<R> {
     let ua = super::ua()?;

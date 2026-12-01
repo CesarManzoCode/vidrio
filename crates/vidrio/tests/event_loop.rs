@@ -436,3 +436,29 @@ fn meta_elements_reflect_their_attributes() {
         "timeout,long,refresh,refresh,print,true"
     );
 }
+
+#[test]
+fn protocol_handler_parameters_are_checked() {
+    let origin = serve(vec![route("/p.html", "text/html; charset=utf-8", "<p>x")]);
+    let mut b = browser();
+    let id = b.open(&format!("{origin}/p.html")).expect("open");
+    assert!(wait_for(
+        &mut b,
+        id,
+        "location.pathname === '/p.html' && document.readyState === 'complete'"
+    ));
+    let r = b.evaluate_to_string(
+        id,
+        "function name(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }
+         [name(() => navigator.registerProtocolHandler('tel', location.href + '?x=%s', 't')),
+          name(() => navigator.registerProtocolHandler('web+abc', '%s', 't')),
+          name(() => navigator.registerProtocolHandler('web+1', '%s', 't')),
+          name(() => navigator.registerProtocolHandler('http', '%s', 't')),
+          name(() => navigator.registerProtocolHandler('mailto', 'nothing', 't')),
+          name(() => navigator.unregisterProtocolHandler('mailto', 'http://example.com/%s'))].join()",
+    );
+    assert_eq!(
+        r,
+        "ok,ok,SecurityError,SecurityError,SyntaxError,SecurityError"
+    );
+}
