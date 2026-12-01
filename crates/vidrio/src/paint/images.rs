@@ -31,6 +31,10 @@ enum Entry {
 
 thread_local! {
     static STORE: RefCell<HashMap<String, Entry>> = RefCell::new(HashMap::new());
+    /// The image elements told about their image (document, element,
+    /// URL), so each gets one `load` or `error` per URL.
+    static NOTIFIED: RefCell<std::collections::HashSet<(usize, NodeId, String)>> =
+        RefCell::new(std::collections::HashSet::new());
     /// Grows whenever an image arrives or breaks (layout depends on
     /// natural sizes).
     static GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -51,6 +55,11 @@ pub fn get(url: &str) -> Option<Rc<Image>> {
         Some(Entry::Ready(i)) => Some(i.clone()),
         _ => None,
     })
+}
+
+/// Whether the fetch of `url` has ended, with an image or broken.
+pub fn settled(url: &str) -> bool {
+    STORE.with(|s| matches!(s.borrow().get(url), Some(Entry::Ready(_) | Entry::Broken)))
 }
 
 /// Stores a decoded image for `url` (as if it had been fetched).
@@ -110,10 +119,11 @@ fn style_urls(style: &ComputedStyle, out: &mut Vec<String>) {
 
 /// Starts fetching every image `doc` uses that is not known yet.
 pub fn update_document(agent: &mut Agent, doc: &DocRef) {
-    let _ = agent;
     let Some(ua) = crate::browser::ua() else {
         return;
     };
+    // Elements whose image is already known are told now.
+    notify(agent, doc);
     let base = crate::browser::document::base_url(doc);
     let styles = crate::css::style::styles(doc);
     let mut urls = Vec::new();
@@ -168,11 +178,52 @@ pub fn update_document(agent: &mut Agent, doc: &DocRef) {
             };
             STORE.with(|s| s.borrow_mut().insert(href, entry));
             bump();
+            notify(agent, &doc2);
             if let Some(info) = crate::browser::ua().and_then(|ua| ua.doc_info(&doc2)) {
                 info.load_delay.set(info.load_delay.get().saturating_sub(1));
             }
             crate::browser::document::continue_the_end(agent, &doc2);
         });
+    }
+}
+
+/// Fires `load` (or `error`, for a broken image) at each `img` element
+/// of `doc` whose image fetch has ended and that was not told yet (HTML
+/// §4.8.4.3.4, "update the image data", without its own task).
+fn notify(agent: &mut Agent, doc: &DocRef) {
+    let base = crate::browser::document::base_url(doc);
+    let key = Rc::as_ptr(doc) as usize;
+    let mut events = Vec::new();
+    {
+        let d = doc.borrow();
+        for n in d.inclusive_descendants(NodeId::DOCUMENT) {
+            if !d.element(n).is_some_and(|e| e.is_html("img")) {
+                continue;
+            }
+            let Some(u) = element_url(&d, n, &base) else {
+                continue;
+            };
+            let state = STORE.with(|s| match s.borrow().get(&u) {
+                Some(Entry::Ready(_)) => Some("load"),
+                Some(Entry::Broken) => Some("error"),
+                _ => None,
+            });
+            let Some(event) = state else {
+                continue;
+            };
+            if NOTIFIED.with(|t| t.borrow_mut().insert((key, n, u))) {
+                events.push((n, event));
+            }
+        }
+    }
+    for (n, event) in events {
+        crate::browser::navigable::fire_simple_event(
+            agent,
+            doc,
+            crate::dom::events::Target::Node(n),
+            event,
+            crate::dom::events::EventInit::default(),
+        );
     }
 }
 

@@ -559,3 +559,31 @@ fn viewport_units_in_an_iframe_use_its_size() {
     );
     assert_eq!(r, "100px,100px,20px");
 }
+
+#[test]
+fn image_elements_fire_load_or_error() {
+    // An image whose body does not decode, and one without a source.
+    let origin = serve(vec![
+        route(
+            "/img.html",
+            "text/html; charset=utf-8",
+            r#"<!doctype html>
+<script>
+var log = [];
+function seen(e) { log.push(e.target.id + ':' + e.type + ':' + e.target.complete + ':' + e.target.naturalWidth); }
+</script>
+<img id=bad src="/bad.png" onload="seen(event)" onerror="seen(event)">
+<img id=none onload="seen(event)" onerror="seen(event)">
+<script>window.onload = function () { log.push('window:' + document.getElementById('none').complete); };</script>
+"#,
+        ),
+        route("/bad.png", "image/png", "not an image"),
+    ]);
+    let mut b = browser();
+    let id = b.open(&format!("{origin}/img.html")).expect("the page");
+    assert!(wait_for(&mut b, id, "log.length == 2"));
+    assert_eq!(
+        b.evaluate_to_string(id, "log.join()"),
+        "bad:error:true:0,window:true"
+    );
+}

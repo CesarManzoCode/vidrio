@@ -1267,6 +1267,24 @@ fn image_reflection(name: &str) -> Option<(&'static str, Reflect)> {
 /// boolean content attribute.
 fn image_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> {
     let (doc, el) = this_node(inv)?;
+    // The image data: `complete` once its fetch has ended (or without a
+    // source), the natural size once it has decoded (HTML §4.8.4.3).
+    if matches!(
+        member,
+        "get_complete" | "get_naturalWidth" | "get_naturalHeight"
+    ) {
+        let base = super::document::base_url(&doc);
+        let url = crate::paint::images::element_url(&doc.borrow(), el, &base);
+        return Some(Ok(match (member, url) {
+            ("get_complete", None) => IdlValue::Bool(true),
+            ("get_complete", Some(u)) => IdlValue::Bool(crate::paint::images::settled(&u)),
+            (_, u) => {
+                let image = u.and_then(|u| crate::paint::images::get(&u));
+                let (w, h) = image.map_or((0, 0), |i| (i.width, i.height));
+                IdlValue::UInt(u64::from(if member == "get_naturalWidth" { w } else { h }))
+            }
+        }));
+    }
     if let Some(name) = member.strip_prefix("get_") {
         let (attr, how) = image_reflection(name)?;
         return Some(Ok(match how {
