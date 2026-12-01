@@ -966,6 +966,13 @@ pub fn resolved_layout_value(doc: &DocRef, node: NodeId, property: &str) -> Opti
             Some(px(v))
         }
         "top" | "right" | "bottom" | "left" => resolved_inset(doc, &tree, node, f, property),
+        // Percentages are of the border box (`transform-box: view-box`
+        // and the other boxes are not told apart).
+        "transform" => {
+            let b = f.rect;
+            let values = f.style.get("transform")?.values.clone()?;
+            crate::css::transform::resolved(&values, (b.width, b.height))
+        }
         _ => None,
     }
 }

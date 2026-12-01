@@ -28,6 +28,7 @@ use super::media::Environment;
 use super::om;
 use super::properties::{self, PROPERTIES};
 use super::tokenizer::{Token, tokenize};
+use super::transform;
 use super::values::color::{Absolute, Color, ColorContext};
 use super::values::compute::{self, Context};
 use super::values::custom::{self, Registry};
@@ -1025,6 +1026,16 @@ pub fn resolved_value(style: &ComputedStyle, property: &str) -> String {
     let lower = property.to_ascii_lowercase();
     let name = properties::canonical(&lower).unwrap_or(lower.as_str());
     if let Some(v) = style.get(name) {
+        // Without a box, percentages of the reference box are 0.
+        if name == "transform" {
+            if let Some(t) = v
+                .values
+                .as_deref()
+                .and_then(|t| transform::resolved(t, (0.0, 0.0)))
+            {
+                return t;
+            }
+        }
         return resolve_text(v, style.color);
     }
     if name == "all" {
