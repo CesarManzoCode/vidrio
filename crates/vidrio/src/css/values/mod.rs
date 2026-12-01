@@ -249,7 +249,9 @@ impl Value {
             Value::Url(s) => format!("url({})", serialize_string(s)),
             Value::Color(c) => c.to_css(),
             Value::Image(i) => i.to_css(),
-            Value::Function(name, args) => format!("{}({})", name, serialize_list(args)),
+            Value::Function(name, args) => {
+                format!("{}({})", function_name(name), serialize_list(args))
+            }
             Value::Block(items) => format!("[{}]", serialize_list(items)),
             Value::Comma => ",".to_string(),
             Value::Slash => "/".to_string(),
@@ -288,6 +290,25 @@ pub fn serialize_list(items: &[Value]) -> String {
         }
     }
     s
+}
+
+/// The serialized name of a function: the transform functions keep
+/// their camel case (`translateX`), the others are lowercase.
+fn function_name(name: &str) -> &str {
+    match name {
+        "translatex" => "translateX",
+        "translatey" => "translateY",
+        "translatez" => "translateZ",
+        "scalex" => "scaleX",
+        "scaley" => "scaleY",
+        "scalez" => "scaleZ",
+        "rotatex" => "rotateX",
+        "rotatey" => "rotateY",
+        "rotatez" => "rotateZ",
+        "skewx" => "skewX",
+        "skewy" => "skewY",
+        n => n,
+    }
 }
 
 // ----- component values --------------------------------------------------------------

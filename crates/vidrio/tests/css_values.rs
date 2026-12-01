@@ -151,6 +151,26 @@ fn declarations_keep_their_canonical_specified_value() {
     );
 }
 
+#[test]
+fn transform_functions_check_and_simplify_their_arguments() {
+    let b =
+        DeclarationBlock::parse("transform: rotate(acos(1)) translateX(calc(1px + 2px)) skew(0)");
+    assert_eq!(
+        b.serialize(),
+        "transform: rotate(calc(0deg)) translateX(calc(3px)) skew(0deg);"
+    );
+    for bad in [
+        "rotate(asin())",
+        "rotate(1dag)",
+        "rotate(min(1px))",
+        "scale(1px)",
+        "translateX()",
+    ] {
+        let b = DeclarationBlock::parse(&format!("transform: {bad}"));
+        assert_eq!(b.serialize(), "", "{bad} is invalid");
+    }
+}
+
 // ----- colors ----------------------------------------------------------------------------
 
 fn absolute(text: &str) -> Absolute {

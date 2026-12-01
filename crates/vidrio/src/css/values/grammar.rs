@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use super::{
     Numeric, Range, Value, color, image, parse_custom_ident, parse_dashed_ident, parse_numeric,
-    parse_string, parse_url, serialize_list, significant, to_components, tokens_of,
+    parse_string, parse_url, serialize_list, significant, to_components,
 };
 use crate::css::parser::ComponentValue;
 use crate::css::properties;
@@ -336,6 +336,26 @@ pub static DEFINITIONS: &[(&str, &str)] = &[
          | hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity",
     ),
     (
+        "transform-function",
+        "matrix( <number> , <number> , <number> , <number> , <number> , <number> ) \
+         | matrix3d( <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> , <number> ) \
+         | translate( <length-percentage> [ , <length-percentage> ]? ) \
+         | translatex( <length-percentage> ) | translatey( <length-percentage> ) \
+         | translatez( <length> ) \
+         | translate3d( <length-percentage> , <length-percentage> , <length> ) \
+         | scale( <number-or-percentage> [ , <number-or-percentage> ]? ) \
+         | scalex( <number-or-percentage> ) | scaley( <number-or-percentage> ) \
+         | scalez( <number-or-percentage> ) \
+         | scale3d( <number-or-percentage> , <number-or-percentage> , <number-or-percentage> ) \
+         | rotate( <angle-or-zero> ) | rotatex( <angle-or-zero> ) | rotatey( <angle-or-zero> ) \
+         | rotatez( <angle-or-zero> ) \
+         | rotate3d( <number> , <number> , <number> , <angle-or-zero> ) \
+         | skew( <angle-or-zero> [ , <angle-or-zero> ]? ) | skewx( <angle-or-zero> ) \
+         | skewy( <angle-or-zero> ) | perspective( [ <length [0,∞]> | none ] )",
+    ),
+    ("number-or-percentage", "<number> | <percentage>"),
+    ("angle-or-zero", "<angle> | <zero>"),
+    (
         "easing-function",
         "linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end \
          | cubic-bezier( <number [0,1]> , <number> , <number [0,1]> , <number> ) \
@@ -448,31 +468,6 @@ fn definition(name: &str) -> Option<&'static str> {
         .find(|(n, _)| *n == name)
         .map(|(_, src)| *src)
 }
-
-/// The transform functions (css-transforms-1/2).
-const TRANSFORM_FUNCTIONS: &[&str] = &[
-    "matrix",
-    "matrix3d",
-    "translate",
-    "translatex",
-    "translatey",
-    "translatez",
-    "translate3d",
-    "scale",
-    "scalex",
-    "scaley",
-    "scalez",
-    "scale3d",
-    "rotate",
-    "rotatex",
-    "rotatey",
-    "rotatez",
-    "rotate3d",
-    "skew",
-    "skewx",
-    "skewy",
-    "perspective",
-];
 
 // ----- matching --------------------------------------------------------------------------
 
@@ -817,11 +812,11 @@ impl Matcher {
                 .filter(|s| !properties::is_css_wide_keyword(s))
                 .map(|s| Value::Ident(s.to_string()))),
             "line-names" => one(line_names(cv)),
-            "transform-function" => one(match cv {
-                ComponentValue::Function(n, _)
-                    if TRANSFORM_FUNCTIONS.contains(&n.to_ascii_lowercase().as_str()) =>
-                {
-                    Some(Value::Raw(tokens_of(cv)))
+            // A unitless 0 where a transform function takes an angle
+            // (css-transforms-1 §11).
+            "zero" => one(match cv {
+                ComponentValue::Token(Token::Number(n)) if n.value == 0.0 => {
+                    Some(Value::Dimension(0.0, "deg".to_string()))
                 }
                 _ => None,
             }),
