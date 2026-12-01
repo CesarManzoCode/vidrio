@@ -227,6 +227,40 @@ pub(crate) fn compute_tokens(name: &str, tokens: &[Token], ctx: &Context) -> Opt
     }
 }
 
+/// The advance of "0" in the first family of computed `font-family`
+/// `families` that the system has (vault/CONTRACT.md D-15), in ems: the
+/// `ch` unit (css-values-4 §6.1.1). Web fonts are not known here: a list
+/// of web fonts only gets the default serif's.
+pub(crate) fn ch_ratio(families: &str) -> f64 {
+    use vgfx::font::system::{Family, FontIndex, Generic};
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+    }
+    if let Some(r) = CACHE.with(|c| c.borrow().get(families).copied()) {
+        return r;
+    }
+    let index = FontIndex::system();
+    let zero_advance = |family: &Family| {
+        let i = *index.family(family).first()?;
+        let face = index.faces[i].load()?;
+        let g = face.glyph_index('0' as u32)?;
+        Some(f64::from(face.advance(g)) / f64::from(face.units_per_em()))
+    };
+    let named = families.split(',').map(|f| {
+        let f = f.trim().trim_matches(|c| c == '"' || c == '\'');
+        match Generic::from_keyword(f) {
+            Some(g) => Family::Generic(g),
+            None => Family::Named(f.to_string()),
+        }
+    });
+    let r = named
+        .chain(std::iter::once(Family::Generic(Generic::Serif)))
+        .find_map(|f| zero_advance(&f))
+        .unwrap_or(0.5);
+    CACHE.with(|c| c.borrow_mut().insert(families.to_string(), r));
+    r
+}
+
 /// [`compute_tokens`] of a value written as text; `None` also for
 /// properties without a grammar.
 pub(crate) fn compute_text(name: &str, text: &str, ctx: &Context) -> Option<CValue> {
@@ -598,6 +632,7 @@ fn compute_style(
         font_size: parent.font_size,
         parent_font_size: parent.font_size,
         root_font_size: root.map_or(initial.font_size, |r| r.font_size),
+        root_ch: ch_ratio(&root.unwrap_or(&initial).text("font-family")),
         line_height: parent.line_height,
         root_line_height: root.map_or(initial.line_height, |r| r.line_height),
         parent_font_weight: parent.font_weight,
@@ -631,6 +666,12 @@ fn compute_style(
     c.apply_custom(registry);
     if font_size_later {
         c.apply_font_size(is_root);
+    }
+    // `ch` depends on the font.
+    c.apply("font-family");
+    c.ctx.ch = ch_ratio(&c.keyword("font-family"));
+    if is_root {
+        c.ctx.root_ch = c.ctx.ch;
     }
     c.apply("line-height");
     let line_height = match c.current("line-height").and_then(|v| v.values.clone()) {
@@ -666,6 +707,7 @@ fn compute_style(
     let done = [
         "direction",
         "writing-mode",
+        "font-family",
         "font-size",
         "line-height",
         "font-weight",
@@ -1102,6 +1144,40 @@ mod tests {
         assert_eq!(
             computed_style(&doc, a).expect("a style").text("display"),
             "inline-block"
+        );
+    }
+
+    #[test]
+    fn ch_is_the_zero_advance_of_the_first_available_font() {
+        use vgfx::font::system::{Family, FontIndex, Generic};
+        let index = FontIndex::system();
+        if index
+            .family(&Family::Generic(Generic::Monospace))
+            .is_empty()
+            || index.family(&Family::Generic(Generic::Serif)).is_empty()
+        {
+            return;
+        }
+        // Liberation Mono: 1229 of 2048 units; Liberation Serif: 1024.
+        assert!((ch_ratio("monospace") - 1229.0 / 2048.0).abs() < 1e-9);
+        assert!((ch_ratio("serif") - 0.5).abs() < 1e-9);
+        assert_eq!(ch_ratio("no-such-font, monospace"), ch_ratio("monospace"));
+        assert_eq!(ch_ratio("\"no such font\""), ch_ratio("serif"));
+        let doc: DocRef = Rc::new(RefCell::new(crate::html::parse_document(
+            "<p id=a style='font: 10px monospace; width: 10ch'></p>",
+            true,
+        )));
+        let a = doc
+            .borrow()
+            .get_element_by_id(NodeId::DOCUMENT, "a")
+            .expect("a");
+        let width = computed_style(&doc, a).expect("a style").text("width");
+        assert_eq!(
+            width,
+            format!(
+                "{}px",
+                super::super::values::number(10.0 * 10.0 * 1229.0 / 2048.0)
+            )
         );
     }
 }

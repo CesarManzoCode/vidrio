@@ -34,6 +34,10 @@ pub struct Context {
     pub parent_font_weight: f64,
     /// `currentcolor` and the color scheme.
     pub color: ColorContext,
+    /// The `ch` unit of the element's and of the root's first available
+    /// font, in ems.
+    pub ch: f64,
+    pub root_ch: f64,
 }
 
 impl Default for Context {
@@ -50,6 +54,8 @@ impl Default for Context {
             vertical: false,
             parent_font_weight: 400.0,
             color: ColorContext::default(),
+            ch: CH,
+            root_ch: CH,
         }
     }
 }
@@ -79,13 +85,13 @@ impl Context {
         let factor = match u.name {
             "em" => em,
             "ex" => em * EX,
-            "ch" => em * CH,
+            "ch" => em * self.ch,
             "cap" => em * CAP,
             "ic" => em * IC,
             "lh" => self.line_height,
             "rem" => rem,
             "rex" => rem * EX,
-            "rch" => rem * CH,
+            "rch" => rem * self.root_ch,
             "rcap" => rem * CAP,
             "ric" => rem * IC,
             "rlh" => self.root_line_height,
