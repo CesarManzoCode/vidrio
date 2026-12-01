@@ -126,6 +126,9 @@ fn leaf_value(n: &Node) -> Option<Value> {
     })
 }
 
+/// The largest computed length, in pixels.
+const LARGEST_LENGTH: f64 = 33_554_400.0;
+
 /// Resolves a math function with `ctx` (and percentages against `basis`
 /// in pixels, when known): a single value, clamped to the function's
 /// range, when it simplifies to one, otherwise the function with its
@@ -139,10 +142,26 @@ pub fn compute_math(m: &Math, ctx: &Context, basis: Option<f64>) -> Value {
     };
     let root = m.resolve(&r);
     let clamp = |v: f64| m.range.map_or(v, |(lo, hi)| v.clamp(lo, hi));
+    // Computed values are finite (css-values-4 §10.9): NaN is 0, an
+    // infinite length or percentage the largest one a box can have (the
+    // layout limit of Blink, 2^25 - 32 px), an infinite angle 0, and
+    // other infinities the largest single-precision float.
+    let finite = |v: f64, largest: f64| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-largest, largest)
+        }
+    };
+    let largest = f64::from(f32::MAX);
     match leaf_value(&root) {
-        Some(Value::Number(v)) => Value::Number(clamp(v)),
-        Some(Value::Percentage(v)) => Value::Percentage(clamp(v)),
-        Some(Value::Dimension(v, u)) => Value::Dimension(clamp(v), u),
+        Some(Value::Number(v)) => Value::Number(finite(clamp(v), largest)),
+        Some(Value::Percentage(v)) => Value::Percentage(finite(clamp(v), LARGEST_LENGTH)),
+        Some(Value::Dimension(v, u)) if u == "px" => {
+            Value::Dimension(finite(clamp(v), LARGEST_LENGTH), u)
+        }
+        Some(Value::Dimension(v, u)) if u == "deg" && !v.is_finite() => Value::Dimension(0.0, u),
+        Some(Value::Dimension(v, u)) => Value::Dimension(finite(clamp(v), largest), u),
         Some(v) => v,
         None => Value::Math(Box::new(m.with_root(root))),
     }
@@ -417,6 +436,20 @@ mod tests {
         assert_eq!(
             computed("transition-duration", "500ms", &ctx).as_deref(),
             Some("0.5s")
+        );
+    }
+
+    #[test]
+    fn computed_math_is_finite() {
+        let ctx = Context::default();
+        let c = |p: &str, v: &str| computed(p, v, &ctx).unwrap_or_default();
+        assert_eq!(c("width", "calc(infinity * 1px)"), "33554400px");
+        assert_eq!(c("margin-left", "calc(-infinity * 1px)"), "-33554400px");
+        assert_eq!(c("width", "calc(NaN * 1px)"), "0px");
+        assert_eq!(c("animation-duration", "calc(NaN * 1s)"), "0s");
+        assert_eq!(
+            c("transition-delay", "calc(-infinity * 1s)"),
+            format!("{}s", super::super::number(-f64::from(f32::MAX)))
         );
     }
 
