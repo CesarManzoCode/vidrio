@@ -20,18 +20,6 @@ pub enum StyleRange {
     Oblique(f32, f32),
 }
 
-impl StyleRange {
-    /// The face as an angle range: normal is 0°, italic is treated as
-    /// 14° oblique only for ordering against oblique requests.
-    fn kind(&self) -> u8 {
-        match self {
-            StyleRange::Normal => 0,
-            StyleRange::Italic => 1,
-            StyleRange::Oblique(..) => 2,
-        }
-    }
-}
-
 /// What a face offers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Descriptor {
@@ -97,30 +85,50 @@ fn weight_key(want: f32, d: &Descriptor) -> (u8, f32) {
     range_key(want, d.weight, want < 400.0)
 }
 
+/// The ordering key of an oblique face `(lo, hi)` for a requested angle
+/// `a` (CSS Fonts 4 §5.2 step 4.b, as revised in csswg-drafts#9389):
+/// an angle of 11° or more looks further from 0° first, then back; a
+/// smaller one looks between 0° and itself first, then further, then
+/// across 0°. Negative angles mirror positive ones.
+fn oblique_key(a: f32, (lo, hi): (f32, f32)) -> (u8, f32) {
+    if a >= lo && a <= hi {
+        return (0, 0.0);
+    }
+    let (a, lo, hi) = if a < 0.0 { (-a, -hi, -lo) } else { (a, lo, hi) };
+    if a >= 11.0 {
+        if lo > a { (1, lo - a) } else { (2, a - hi) }
+    } else if hi > 0.0 && hi < a {
+        (1, a - hi)
+    } else if lo > a {
+        (2, lo - a)
+    } else {
+        (3, a - hi)
+    }
+}
+
 fn style_key(want: Style, d: &Descriptor) -> (u8, f32) {
-    let kind = d.style.kind();
-    match want {
-        Style::Italic => match d.style {
-            StyleRange::Italic => (0, 0.0),
-            StyleRange::Oblique(lo, hi) => (1, range_key(14.0, (lo, hi), false).1),
-            StyleRange::Normal => (3, 0.0),
-        },
-        Style::Oblique(a) => match d.style {
-            StyleRange::Oblique(lo, hi) => {
-                let (rank, dist) = range_key(a, (lo, hi), a < 0.0);
-                (rank, dist)
-            }
-            StyleRange::Italic => (3, 0.0),
-            StyleRange::Normal => (4, 0.0),
-        },
-        Style::Normal => match kind {
-            0 => (0, 0.0),
-            2 => match d.style {
-                StyleRange::Oblique(lo, hi) => (1, range_key(0.0, (lo, hi), false).1),
-                _ => (1, 0.0),
-            },
-            _ => (3, 0.0),
-        },
+    // Normal faces order as oblique 0°.
+    let range = match d.style {
+        StyleRange::Normal => (0.0, 0.0),
+        StyleRange::Oblique(lo, hi) => (lo, hi),
+        StyleRange::Italic => (f32::NAN, f32::NAN),
+    };
+    match (want, d.style) {
+        (Style::Italic, StyleRange::Italic) => (0, 0.0),
+        // Italic looks through the obliques as an angle of 11°.
+        (Style::Italic, _) => {
+            let (r, dist) = oblique_key(11.0, range);
+            (r + 1, dist)
+        }
+        (Style::Oblique(_), StyleRange::Italic) => (4, 0.0),
+        (Style::Oblique(_), StyleRange::Normal) => (5, 0.0),
+        (Style::Oblique(a), _) => oblique_key(a, range),
+        (Style::Normal, StyleRange::Normal) => (0, 0.0),
+        (Style::Normal, StyleRange::Italic) => (5, 0.0),
+        (Style::Normal, _) => {
+            let (r, dist) = oblique_key(0.0, range);
+            (r + 1, dist)
+        }
     }
 }
 
@@ -199,6 +207,65 @@ mod tests {
         assert_eq!(best_faces(&faces, &r), vec![1]);
         let normal = best_faces(&faces, &Request::default());
         assert_eq!(normal, vec![0]);
+    }
+
+    #[test]
+    fn oblique_angles_follow_the_revised_order() {
+        // The orders of css/css-fonts/variations/at-font-face-font-matching.html.
+        let order = |want: Style, ranges: &[StyleRange]| {
+            let mut left: Vec<StyleRange> = ranges.to_vec();
+            let mut out = Vec::new();
+            while !left.is_empty() {
+                let faces: Vec<Descriptor> = left.iter().map(|s| face(400.0, *s)).collect();
+                let i = best_faces(
+                    &faces,
+                    &Request {
+                        style: want,
+                        ..Request::default()
+                    },
+                )[0];
+                out.push(left.remove(i));
+            }
+            out
+        };
+        let o = StyleRange::Oblique;
+        let ten = [
+            o(30.0, 60.0),
+            o(0.0, 0.0),
+            o(15.0, 20.0),
+            StyleRange::Italic,
+            o(5.0, 5.0),
+        ];
+        assert_eq!(
+            order(Style::Oblique(10.0), &ten),
+            vec![
+                o(5.0, 5.0),
+                o(15.0, 20.0),
+                o(30.0, 60.0),
+                o(0.0, 0.0),
+                StyleRange::Italic
+            ]
+        );
+        let neg = [o(0.0, 10.0), o(-60.0, -30.0), o(-1.0, 0.0), o(-5.0, -5.0)];
+        assert_eq!(
+            order(Style::Oblique(-10.0), &neg),
+            vec![o(-5.0, -5.0), o(-1.0, 0.0), o(-60.0, -30.0), o(0.0, 10.0)]
+        );
+        let it = [
+            StyleRange::Normal,
+            o(-60.0, -30.0),
+            o(5.0, 10.0),
+            o(20.0, 20.0),
+        ];
+        assert_eq!(
+            order(Style::Italic, &it),
+            vec![
+                o(20.0, 20.0),
+                o(5.0, 10.0),
+                StyleRange::Normal,
+                o(-60.0, -30.0)
+            ]
+        );
     }
 
     #[test]
