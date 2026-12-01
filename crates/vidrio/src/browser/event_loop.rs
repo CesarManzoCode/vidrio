@@ -191,6 +191,10 @@ pub struct EventLoop {
     /// from the timer initialization steps.
     pub current_timer_nesting: Cell<Option<u32>>,
     pub rendering_hook: RefCell<Option<Rc<dyn RenderingHook>>>,
+    /// The current time of the document timelines: the clock at the last
+    /// rendering update ("update animations and send events"), so that
+    /// it stands still while a task runs.
+    pub timeline_time: Cell<f64>,
 }
 
 impl Trace for EventLoop {
@@ -217,6 +221,7 @@ impl EventLoop {
             performing_microtask_checkpoint: Cell::new(false),
             current_timer_nesting: Cell::new(None),
             rendering_hook: RefCell::new(None),
+            timeline_time: Cell::new(0.0),
         }
     }
 
@@ -606,6 +611,7 @@ fn maybe_update_rendering(agent: &mut Agent, ua: &Rc<UserAgent>) -> bool {
 /// and animation frame callbacks of every fully active document, then
 /// K4's style, layout and painting.
 fn update_the_rendering(agent: &mut Agent, ua: &Rc<UserAgent>, now: f64) {
+    ua.event_loop.timeline_time.set(now);
     let docs = super::navigable::fully_active_documents(ua);
     for doc in &docs {
         crate::view::run_resize_steps(agent, doc);

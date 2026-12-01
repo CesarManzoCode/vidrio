@@ -251,6 +251,9 @@ impl Browser {
             Some(Rc::new(module::HtmlModuleHost) as Rc<dyn vjs::module::ModuleHost>);
         agent.promise_rejection_tracker =
             Some(errors::promise_rejection_tracker as vjs::agent::RejectionTracker);
+        crate::css::animation::set_clock(|| {
+            self::ua().map_or(0.0, |u| u.event_loop.timeline_time.get())
+        });
         Browser {
             agent,
             ua,

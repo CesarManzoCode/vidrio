@@ -3,8 +3,10 @@
 //! the object model of style sheets and rules (`om`), the style sheets of
 //! documents (`sheets`) and values (`values`), the user agent sheet
 //! (`ua.css`) and presentational hints (`hints`), rule collection and the
-//! cascade (`cascade`) and computed styles (`style`).
+//! cascade (`cascade`), computed styles (`style`) and CSS animations and
+//! transitions (`animation`).
 
+pub mod animation;
 pub mod cascade;
 pub mod declaration;
 pub mod font_face;

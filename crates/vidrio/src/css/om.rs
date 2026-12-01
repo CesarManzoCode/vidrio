@@ -94,6 +94,8 @@ pub struct StyleSheet {
     pub owner_rule: Option<Weak<RefCell<Rule>>>,
     /// The parent style sheet (of an imported sheet).
     pub parent_sheet: Option<Weak<RefCell<StyleSheet>>>,
+    /// The top-level `@keyframes` rules (not exposed as CSSOM rules).
+    pub keyframes: Vec<Rc<super::animation::Keyframes>>,
 }
 
 /// A CSS rule with its parents.
@@ -330,6 +332,7 @@ impl StyleSheet {
             origin_clean: true,
             owner_rule: None,
             parent_sheet: None,
+            keyframes: Vec::new(),
         }
     }
 
@@ -367,6 +370,13 @@ pub fn constructed_sheet(base_url: Option<String>, media: &str, disabled: bool) 
 pub fn replace_rules(sheet: &SheetRef, text: &str, allow_imports: bool) {
     let raw = parser::parse_stylesheet(text);
     let rules = top_level_rules(&raw, allow_imports);
+    sheet.borrow_mut().keyframes = raw
+        .iter()
+        .filter_map(|r| match r {
+            RawRule::At(a) => super::animation::parse_keyframes(a).map(Rc::new),
+            _ => None,
+        })
+        .collect();
     let old = std::mem::replace(&mut sheet.borrow_mut().rules, rules.clone());
     for r in &old {
         detach(r);

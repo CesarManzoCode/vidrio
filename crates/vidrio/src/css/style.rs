@@ -157,6 +157,40 @@ impl ComputedStyle {
         }
     }
 
+    /// A copy where longhand `name` has the computed value `v` (an
+    /// animated value).
+    pub(crate) fn with_value(&self, name: &str, v: CValue) -> ComputedStyle {
+        let Some((inherited, s)) = slot(name) else {
+            return self.clone();
+        };
+        let mut out = self.clone();
+        let group = if inherited {
+            &mut out.inherited
+        } else {
+            &mut out.reset
+        };
+        match name {
+            "color" => {
+                if let Some(c) = color_of(&v) {
+                    out.color = c;
+                }
+            }
+            "font-size" => {
+                if let Some([Value::Dimension(px, _)]) = v.values.as_deref() {
+                    out.font_size = *px;
+                }
+            }
+            "font-weight" => {
+                if let Some([Value::Number(n)]) = v.values.as_deref() {
+                    out.font_weight = *n;
+                }
+            }
+            _ => {}
+        }
+        Rc::make_mut(group).0[s] = Rc::new(v);
+        out
+    }
+
     /// A copy with the non-inherited longhands `names` at their initial
     /// values.
     pub(crate) fn with_initial(&self, names: &[&str]) -> ComputedStyle {
@@ -176,7 +210,7 @@ fn color_of(v: &CValue) -> Option<Absolute> {
 
 /// The computed value of `tokens` (without `var()`) for `name`; `None`
 /// if they do not match the property's grammar.
-fn compute_tokens(name: &str, tokens: &[Token], ctx: &Context) -> Option<CValue> {
+pub(crate) fn compute_tokens(name: &str, tokens: &[Token], ctx: &Context) -> Option<CValue> {
     match grammar::parse_property(name, tokens) {
         Some(Some(values)) => {
             let computed = compute::compute(name, &values, ctx);
@@ -190,6 +224,93 @@ fn compute_tokens(name: &str, tokens: &[Token], ctx: &Context) -> Option<CValue>
             text: custom::serialize_value(tokens),
             values: None,
         }),
+    }
+}
+
+/// [`compute_tokens`] of a value written as text; `None` also for
+/// properties without a grammar.
+pub(crate) fn compute_text(name: &str, text: &str, ctx: &Context) -> Option<CValue> {
+    compute_tokens(name, &tokenize(text), ctx).filter(|v| v.values.is_some())
+}
+
+/// The context that computes values for an element whose style is
+/// `style` (an animated value has no relative units left but `em`).
+pub(crate) fn context_of(style: &ComputedStyle) -> Context {
+    Context {
+        font_size: style.font_size,
+        parent_font_size: style.font_size,
+        line_height: style.line_height,
+        color: ColorContext::default(),
+        ..Context::default()
+    }
+}
+
+/// The computed value of declaration `d` of a keyframe for longhand
+/// `name` of `element`, whose style without animations is `underlying`.
+pub(crate) fn keyframe_value(
+    doc: &Document,
+    element: NodeId,
+    d: &super::declaration::Declaration,
+    name: &str,
+    underlying: &ComputedStyle,
+    parent: &ComputedStyle,
+    ctx: &Context,
+) -> Option<CValue> {
+    let attr = |n: &str| doc.get_attribute(element, n).map(str::to_string);
+    let tokens = declared_tokens(d, name, &underlying.custom, &attr)?;
+    let inherited = properties::property(name).is_some_and(|p| p.inherited);
+    // The initial value as declared (`medium` for border widths), then
+    // the fix-up of a border side without a style.
+    let initial = || {
+        let side = name
+            .strip_prefix("border-")
+            .and_then(|r| r.strip_suffix("-width"));
+        if let Some(side) = side {
+            let style = underlying.text(&format!("border-{side}-style"));
+            if style == "none" || style == "hidden" {
+                return Some(CValue::length(0.0));
+            }
+        }
+        let text = properties::property(name)?.initial;
+        compute_tokens(name, &tokenize(text), ctx)
+    };
+    match css_wide(&tokens).as_deref() {
+        Some("inherit") => parent.get(name).cloned(),
+        Some("initial") => initial(),
+        Some("unset") if inherited => parent.get(name).cloned(),
+        Some("unset") => initial(),
+        Some(_) => underlying.get(name).cloned(),
+        None => compute_tokens(name, &tokens, ctx),
+    }
+}
+
+/// The value of declaration `d` for longhand `name` with `var()` and
+/// `attr()` substituted; `None` if it is invalid at computed-value time.
+fn declared_tokens(
+    d: &super::declaration::Declaration,
+    name: &str,
+    custom: &HashMap<String, Vec<Token>>,
+    attr: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<Token>> {
+    match d.pending {
+        Some(shorthand) => {
+            let value = custom::substitute_with(&d.value, custom, attr).ok()?;
+            let mut block = DeclarationBlock::default();
+            block.push_raw(shorthand, &value, false);
+            block
+                .declarations
+                .iter()
+                .find(|x| x.name == d.name)
+                .map(|x| x.value.clone())
+        }
+        None => {
+            let value = cascade::shorthand_value(d, name)?;
+            if has_substitution(&value) {
+                custom::substitute_with(&value, custom, attr).ok()
+            } else {
+                Some(value)
+            }
+        }
     }
 }
 
@@ -301,31 +422,8 @@ impl Computer<'_> {
             _ => return Spec::Unset,
         };
         let attr = |n: &str| self.attr(n);
-        let tokens = match d.pending {
-            Some(shorthand) => {
-                let Ok(value) = custom::substitute_with(&d.value, &self.custom, &attr) else {
-                    return Spec::Unset;
-                };
-                let mut block = DeclarationBlock::default();
-                block.push_raw(shorthand, &value, false);
-                match block.declarations.iter().find(|x| x.name == d.name) {
-                    Some(x) => x.value.clone(),
-                    None => return Spec::Unset,
-                }
-            }
-            None => {
-                let Some(value) = cascade::shorthand_value(d, name) else {
-                    return Spec::Unset;
-                };
-                if has_substitution(&value) {
-                    match custom::substitute_with(&value, &self.custom, &attr) {
-                        Ok(v) => v,
-                        Err(_) => return Spec::Unset,
-                    }
-                } else {
-                    value
-                }
-            }
+        let Some(tokens) = declared_tokens(d, name, &self.custom, &attr) else {
+            return Spec::Unset;
         };
         match css_wide(&tokens).as_deref() {
             Some("inherit") => Spec::Inherit,
@@ -664,7 +762,12 @@ fn pseudo_wanted(doc: &Document, element: NodeId, style: &ComputedStyle, pseudo:
 
 /// Recalculates every style of `doc` (a walk of the flat tree with the
 /// bloom filter of the ancestors).
-fn recalc(doc: &Document, stylist: &Stylist) -> StyleMap {
+fn recalc(
+    doc: &Document,
+    stylist: &Stylist,
+    before: Option<&StyleMap>,
+    animator: &mut super::animation::Animator,
+) -> StyleMap {
     enum Step {
         Enter(NodeId),
         Exit(NodeId),
@@ -696,7 +799,7 @@ fn recalc(doc: &Document, stylist: &Stylist) -> StyleMap {
             .unwrap_or_else(|| initial.clone());
         let root = if is_root { None } else { map.root.clone() };
         let candidates = cascade::collect(stylist, doc, e, None, Some(&bloom));
-        let style = Rc::new(compute_style(
+        let style = compute_style(
             doc,
             e,
             &candidates,
@@ -704,7 +807,9 @@ fn recalc(doc: &Document, stylist: &Stylist) -> StyleMap {
             root.as_deref(),
             &stylist.registry,
             is_root,
-        ));
+        );
+        let previous = before.and_then(|b| b.get(e)).map(|s| &**s);
+        let style = Rc::new(animator.animate(doc, e, style, previous, &parent));
         if is_root && map.root.is_none() {
             map.root = Some(style.clone());
         }
@@ -769,7 +874,26 @@ pub fn styles(doc: &DocRef) -> Rc<StyleMap> {
         return map;
     }
     let stylist = Stylist::build(doc, &sheets, &env);
-    let map = Rc::new(recalc(&doc.borrow(), &stylist));
+    let before = CACHE.with(|c| {
+        c.borrow()
+            .iter()
+            .find(|e| e.doc.as_ptr() == Rc::as_ptr(doc))
+            .map(|e| e.map.clone())
+    });
+    let keyframes = sheets
+        .trees
+        .iter()
+        .flat_map(|(_, _, list)| list.iter())
+        .flat_map(|(_, s)| s.borrow().keyframes.clone())
+        .collect();
+    let mut animator = super::animation::Animator::new(doc, keyframes);
+    let map = Rc::new(recalc(
+        &doc.borrow(),
+        &stylist,
+        before.as_deref(),
+        &mut animator,
+    ));
+    animator.finish();
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         c.retain(|e| e.doc.strong_count() > 0 && e.doc.as_ptr() != Rc::as_ptr(doc));

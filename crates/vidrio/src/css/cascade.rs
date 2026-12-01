@@ -1484,8 +1484,73 @@ fn split_shorthand(name: &str, tokens: &[Token]) -> Option<Vec<(&'static str, Ve
             ])
         }
         "border-image" => split_border_image(&comps),
+        "transition" | "animation" => split_timing_layers(name, &comps),
         _ => None,
     }
+}
+
+/// The layers of `transition` (css-transitions-2 §2.6) or `animation`
+/// (css-animations-1 §3.10): each component goes to the first longhand
+/// of its layer that it fits and that is still unset; the first time is
+/// the duration, the second the delay.
+fn split_timing_layers(
+    name: &str,
+    comps: &[Vec<Token>],
+) -> Option<Vec<(&'static str, Vec<Token>)>> {
+    let longhands: &[&'static str] = if name == "transition" {
+        &[
+            "transition-duration",
+            "transition-timing-function",
+            "transition-delay",
+            "transition-behavior",
+            "transition-property",
+        ]
+    } else {
+        &[
+            "animation-duration",
+            "animation-timing-function",
+            "animation-delay",
+            "animation-iteration-count",
+            "animation-direction",
+            "animation-fill-mode",
+            "animation-play-state",
+            "animation-name",
+        ]
+    };
+    let layers: Vec<&[Vec<Token>]> = comps.split(|c| c.as_slice() == [Token::Comma]).collect();
+    let mut values: Vec<Vec<Vec<Token>>> = vec![Vec::new(); longhands.len()];
+    for layer in &layers {
+        let mut set: Vec<Option<Vec<Token>>> = vec![None; longhands.len()];
+        for c in *layer {
+            let slot = (0..longhands.len())
+                .find(|&i| set[i].is_none() && matches_longhand(longhands[i], c))?;
+            set[slot] = Some(c.clone());
+        }
+        // `none` as a transition property only stands alone.
+        if name == "transition" && layers.len() > 1 {
+            if set[4]
+                .as_ref()
+                .is_some_and(|v| ident_of(v).as_deref() == Some("none"))
+            {
+                return None;
+            }
+        }
+        for (i, v) in set.into_iter().enumerate() {
+            let value = v.unwrap_or_else(|| {
+                tokenize(properties::property(longhands[i]).map_or("initial", |p| p.initial))
+            });
+            values[i].push(value);
+        }
+    }
+    let mut out: Vec<(&'static str, Vec<Token>)> = longhands
+        .iter()
+        .zip(values)
+        .map(|(l, v)| (*l, join_layers(v)))
+        .collect();
+    if name == "animation" {
+        out.push(("animation-composition", tokenize("replace")));
+    }
+    Some(out)
 }
 
 /// Component values joined by single spaces.
