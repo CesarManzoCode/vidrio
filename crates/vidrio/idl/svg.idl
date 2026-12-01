@@ -1,0 +1,24 @@
+// vidrio: SVGElement and SVGAnimatedString of the SVG 2 webref extract of
+// web-platform-tests (interfaces/SVG.idl), so that SVG elements carry
+// the event handlers of GlobalEventHandlers; the other SVG interfaces
+// are not copied.
+
+// Source: SVG.idl
+
+[Exposed=Window]
+interface SVGElement : Element {
+
+  [SameObject] readonly attribute SVGAnimatedString className;
+
+  readonly attribute SVGSVGElement? ownerSVGElement;
+  readonly attribute SVGElement? viewportElement;
+};
+
+SVGElement includes GlobalEventHandlers;
+SVGElement includes HTMLOrSVGOrMathMLElement;
+
+[Exposed=Window]
+interface SVGAnimatedString {
+           attribute (DOMString or TrustedScriptURL) baseVal;
+  readonly attribute DOMString animVal;
+};

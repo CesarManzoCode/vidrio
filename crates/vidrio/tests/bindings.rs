@@ -653,3 +653,22 @@ fn selection_text_is_transformed() {
     );
     assert_eq!(r, "\u{1D465},あ,AB,ab");
 }
+
+#[test]
+fn svg_elements_and_windowless_bodies_have_their_event_handlers() {
+    let (mut agent, realm) = window(PAGE);
+    let r = run(
+        &mut agent,
+        realm,
+        "var g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+         var out = [g instanceof SVGElement, g.onclick, SVGElement.prototype.hasOwnProperty('onclick')];
+         var f = function () {};
+         window.onfocus = f;
+         var b = new DOMParser().parseFromString('', 'text/html').createElement('body');
+         out.push(b.onfocus);
+         b.onfocus = function () {};
+         out.push(window.onfocus === f, b.onfocus, document.body.onfocus === f);
+         out.join()",
+    );
+    assert_eq!(r, "true,,true,,true,,true");
+}

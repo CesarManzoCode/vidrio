@@ -115,16 +115,25 @@ fn target_of(p: &PlatformRef, state: &RealmState) -> Option<(DocRef, Target)> {
 fn handler_owner(agent: &Agent, p: &PlatformRef, name: &str) -> Option<PlatformRef> {
     let reflecting = match &*p.get().native.borrow() {
         Native::Node(d, n) => {
-            let d = d.borrow();
-            (d.is_html_element(*n, "body") || d.is_html_element(*n, "frameset"))
-                && WINDOW_REFLECTING.contains(&name)
+            let reflects = {
+                let doc = d.borrow();
+                (doc.is_html_element(*n, "body") || doc.is_html_element(*n, "frameset"))
+                    && WINDOW_REFLECTING.contains(&name)
+            };
+            reflects.then(|| d.clone())
         }
-        _ => false,
+        _ => None,
     };
-    if !reflecting {
+    let Some(doc) = reflecting else {
         return Some(p.clone());
-    }
+    };
+    // The window of the element's node document: a document without a
+    // browsing context (DOMParser, createHTMLDocument) has none, and its
+    // body's window-reflecting handlers are null.
     let state = state_of_object(agent, p)?;
+    if !state.document().is_some_and(|w| Rc::ptr_eq(&w, &doc)) {
+        return None;
+    }
     let global = state.global.get()?;
     platform_ref(agent, Value::Object(global))
 }
