@@ -249,3 +249,25 @@ fn nested_subgrid_items_size_the_outer_tracks() {
     );
     assert_eq!(template(&d, &t, "t", "grid-template-rows"), "40px");
 }
+
+#[test]
+fn abspos_descendants_take_the_grid_area_of_the_container() {
+    // `x` is inside a grid item; its containing block is the grid
+    // container, so its lines come from the grid (css-grid-2 §9.1).
+    let body = concat!(
+        "<div id=g style='display:grid;grid:50px 30px / 100px 200px;position:relative;",
+        "padding:10px;width:300px;height:80px'>",
+        "<div style='grid-area:2 / 2'><span>",
+        "<div id=x style='position:absolute;grid-area:2 / 2 / 3 / 3;inset:0'></div>",
+        "<div id=z style='position:absolute;grid-area:2 / 2;inset:0'></div>",
+        "<div id=y style='position:absolute;grid-column:1 / 2;left:5px;top:0;width:10px;height:10px'></div>",
+        "</span></div></div>",
+    );
+    let Some((d, t)) = lay(body) else {
+        return;
+    };
+    assert_eq!(rect(&d, &t, "x"), r(110.0, 60.0, 200.0, 30.0));
+    // `auto` lines are the padding edges.
+    assert_eq!(rect(&d, &t, "z"), r(110.0, 60.0, 210.0, 40.0));
+    assert_eq!(rect(&d, &t, "y"), r(15.0, 0.0, 10.0, 10.0));
+}

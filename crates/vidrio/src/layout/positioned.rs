@@ -87,12 +87,24 @@ pub(crate) fn place(ctx: &mut Ctx, boxes: &BoxNode, view: &Viewport, root: &mut 
         let fixed = values::position(&b.style) == Position::Fixed;
         let (mut cb, cb_rtl, inside, is_initial) =
             containing_block(root, &chain, fixed, icb, root_rtl);
-        // A grid container that is the containing block of its child
-        // gives it its grid area instead (css-grid-2 §9.1).
+        // A grid container that is the containing block gives its grid
+        // area instead (css-grid-2 §9.1): the one of a child was placed
+        // with it, a deeper descendant resolves its lines here.
         if let Some(a) = grid_area {
             if !is_initial && inside.len() == 1 {
                 cb = Rect::new(static_rect.x + a.x, static_rect.y + a.y, a.width, a.height);
             }
+        } else if let (false, Some(lines)) = (
+            is_initial,
+            inside.last().and_then(|n| ctx.grid_lines.get(n)),
+        ) {
+            let a = lines.area(&b.style);
+            cb = Rect::new(
+                cb.x + lines.pad.left + a.x,
+                cb.y + lines.pad.top + a.y,
+                a.width,
+                a.height,
+            );
         }
         let mut frag = layout_absolute(ctx, b, cb, cb_rtl, static_rect);
         let frame = frame_at(root, &path, initial, view);

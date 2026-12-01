@@ -513,6 +513,7 @@ fn areas(s: &ComputedStyle) -> Option<Areas> {
 
 /// The lines of one axis of the explicit grid, numbered from 0, with
 /// their names; lines outside the explicit grid are implicit.
+#[derive(Clone, Debug)]
 struct Lines {
     count: usize,
     names: Vec<Vec<String>>,
@@ -2433,13 +2434,43 @@ impl<'a> Grid<'a> {
         }
     }
 
+    /// The lines of the grid once its tracks are placed in a content box
+    /// of `size` with paddings `pad`: what absolutely positioned boxes
+    /// whose containing block is the grid container need (§9.1).
+    fn abs_grid(&self, size: (f64, f64), pad: Sides) -> AbsGrid {
+        AbsGrid {
+            lines: self.lines.clone(),
+            pos: [self.axes[COL].pos.clone(), self.axes[ROW].pos.clone()],
+            lead: [self.axes[COL].lead, self.axes[ROW].lead],
+            tracks: [self.axes[COL].tracks.len(), self.axes[ROW].tracks.len()],
+            rtl: self.rtl,
+            size,
+            pad,
+        }
+    }
+}
+
+/// The placed lines of a grid container (§9.1).
+#[derive(Clone, Debug)]
+pub(crate) struct AbsGrid {
+    lines: [Lines; 2],
+    pos: [Vec<(f64, f64)>; 2],
+    lead: [usize; 2],
+    tracks: [usize; 2],
+    rtl: bool,
+    size: (f64, f64),
+    /// The container's paddings.
+    pub pad: Sides,
+}
+
+impl AbsGrid {
     /// The line `l` of axis `ax` at the start (or end) edge of an area.
     fn line_coord(&self, ax: usize, l: usize, start: bool) -> f64 {
-        let axis = &self.axes[ax];
+        let pos = &self.pos[ax];
         let flip = ax == COL && self.rtl;
-        let n = axis.pos.len();
+        let n = pos.len();
         let edge = |i: usize, front: bool| {
-            let (p, z) = axis.pos[i];
+            let (p, z) = pos[i];
             if front != flip { p } else { p + z }
         };
         if n == 0 {
@@ -2453,31 +2484,32 @@ impl<'a> Grid<'a> {
         }
     }
 
-    /// The grid area of an absolutely positioned child (§9.1), relative to
-    /// the content box `size`; `auto` lines are the padding edges.
-    fn abs_area(&self, ch: &BoxNode, size: (f64, f64), pad: &Sides) -> Rect {
+    /// The grid area of an absolutely positioned box with `style`
+    /// (§9.1), relative to the content box; `auto` lines are the padding
+    /// edges.
+    pub(crate) fn area(&self, style: &ComputedStyle) -> Rect {
         let props = [
             ("grid-column-start", "grid-column-end"),
             ("grid-row-start", "grid-row-end"),
         ];
         let mut out = [(0.0, 0.0); 2];
         for ax in [COL, ROW] {
-            let axis = &self.axes[ax];
             let (s, e) = resolve_abs(
                 &self.lines[ax],
-                &raw(&ch.style, props[ax].0),
-                &raw(&ch.style, props[ax].1),
+                &raw(style, props[ax].0),
+                &raw(style, props[ax].1),
             );
-            let n = axis.tracks.len() as i32;
+            let n = self.tracks[ax] as i32;
+            let lead = self.lead[ax] as i32;
             let internal = |l: Option<i32>| {
-                l.map(|l| l + axis.lead as i32)
+                l.map(|l| l + lead)
                     .filter(|l| (0..=n).contains(l))
                     .map(|l| l as usize)
             };
             let (pad_lo, pad_hi, len) = if ax == COL {
-                (pad.left, pad.right, size.0)
+                (self.pad.left, self.pad.right, self.size.0)
             } else {
-                (pad.top, pad.bottom, size.1)
+                (self.pad.top, self.pad.bottom, self.size.1)
             };
             let flip = ax == COL && self.rtl;
             let (auto_start, auto_end) = if flip {
@@ -2743,8 +2775,9 @@ pub(super) fn layout(
     // padding box's start corner, their containing block (when the
     // container is it) their grid area.
     let pad = model.padding;
+    let lines = g.abs_grid((w, height), pad);
     for ch in &g.abs {
-        let area = g.abs_area(ch, (w, height), &pad);
+        let area = lines.area(&ch.style);
         let x = if rtl { w + pad.right } else { -pad.left };
         let mut frag = block::static_position(ch, x.min(-pad.left), -pad.top, w + pad.horizontal());
         frag.grid_area = Some(Rect::new(
@@ -2754,6 +2787,9 @@ pub(super) fn layout(
             area.height,
         ));
         out.push(frag);
+    }
+    if let (Some(n), None) = (b.node, b.pseudo) {
+        ctx.grid_lines.insert(n, std::rc::Rc::new(lines));
     }
 
     Independent {

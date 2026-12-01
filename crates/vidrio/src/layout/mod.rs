@@ -41,6 +41,9 @@ pub(crate) struct Ctx {
     /// The resolved `grid-template-columns` and `-rows` of every grid
     /// container laid out (css-grid-2 §7.2.6).
     pub grid_tracks: HashMap<NodeId, [String; 2]>,
+    /// The placed lines of every grid container laid out, for the
+    /// absolutely positioned boxes it contains (css-grid-2 §9.1).
+    pub grid_lines: HashMap<NodeId, std::rc::Rc<grid::AbsGrid>>,
 }
 
 /// The inputs of a layout pass besides the document and its styles.
@@ -63,6 +66,7 @@ pub fn layout(doc: &Document, styles: &StyleMap, options: Options) -> FragmentTr
         fonts: text::FontContext::new(options.web_fonts, options.system_fonts),
         subgrids: HashMap::new(),
         grid_tracks: HashMap::new(),
+        grid_lines: HashMap::new(),
     };
     let (w, h) = options.viewport;
     let mut viewport = Fragment::new(FragmentKind::Viewport, initial_style());
