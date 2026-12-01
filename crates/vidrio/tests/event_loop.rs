@@ -540,3 +540,22 @@ fn event_time_stamps_share_the_origin_of_performance_now() {
     );
     assert_eq!(r, "true,true,true");
 }
+
+#[test]
+fn viewport_units_in_an_iframe_use_its_size() {
+    let mut b = browser();
+    let id = b.open("about:blank").expect("about:blank");
+    b.run_until_idle(Duration::from_millis(50));
+    let r = b.evaluate_to_string(
+        id,
+        "var f = document.createElement('iframe');
+         f.style.cssText = 'width: 200px; height: 100px; border: 0';
+         document.body.append(f);
+         var d = f.contentDocument.createElement('div');
+         d.style.cssText = 'width: 50vw; height: 100vh; margin-left: 10vmax';
+         f.contentDocument.body.append(d);
+         var s = f.contentWindow.getComputedStyle(d);
+         [s.width, s.height, s.marginLeft].join()",
+    );
+    assert_eq!(r, "100px,100px,20px");
+}

@@ -17,7 +17,7 @@
 //! reads [`resolved_value`], which for now gives the computed value of
 //! every property (the ones that depend on layout come with k4-13).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -276,6 +276,7 @@ pub(crate) fn context_of(style: &ComputedStyle) -> Context {
         parent_font_size: style.font_size,
         line_height: style.line_height,
         color: ColorContext::default(),
+        viewport: VIEWPORT.with(Cell::get),
         ..Context::default()
     }
 }
@@ -638,6 +639,7 @@ fn compute_style(
         root_line_height: root.map_or(initial.line_height, |r| r.line_height),
         parent_font_weight: parent.font_weight,
         color: ColorContext::default(),
+        viewport: VIEWPORT.with(Cell::get),
         ..Context::default()
     };
     let mut c = Computer {
@@ -891,22 +893,30 @@ fn recalc(
 
 struct CacheEntry {
     doc: Weak<RefCell<Document>>,
-    key: (u64, u64),
+    key: (u64, u64, (u32, u32)),
     map: Rc<StyleMap>,
 }
 
 thread_local! {
     static CACHE: RefCell<Vec<CacheEntry>> = const { RefCell::new(Vec::new()) };
+    /// The viewport of the document whose styles are being computed
+    /// (an iframe's is its content box).
+    static VIEWPORT: Cell<(f64, f64)> = const { Cell::new((800.0, 600.0)) };
 }
 
 /// The styles of `doc`: recalculated completely when a node, an
 /// attribute, a shadow root or a style sheet changed since the last
 /// recalculation, otherwise the previous ones.
 pub fn styles(doc: &DocRef) -> Rc<StyleMap> {
+    let viewport = crate::view::viewport_of(doc);
     let env = Environment::default();
     cascade::ua_sheet();
     let sheets = cascade::tree_sheets(doc, &env);
-    let key = (doc.borrow().style_generation(), om::sheets_generation());
+    let key = (
+        doc.borrow().style_generation(),
+        om::sheets_generation(),
+        viewport,
+    );
     let cached = CACHE.with(|c| {
         c.borrow()
             .iter()
@@ -930,6 +940,7 @@ pub fn styles(doc: &DocRef) -> Rc<StyleMap> {
         .flat_map(|(_, s)| s.borrow().keyframes.clone())
         .collect();
     let mut animator = super::animation::Animator::new(doc, keyframes);
+    let outer = VIEWPORT.with(|v| v.replace((f64::from(viewport.0), f64::from(viewport.1))));
     let map = Rc::new(recalc(
         &doc.borrow(),
         &stylist,
@@ -937,6 +948,7 @@ pub fn styles(doc: &DocRef) -> Rc<StyleMap> {
         &mut animator,
     ));
     animator.finish();
+    VIEWPORT.with(|v| v.set(outer));
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         c.retain(|e| e.doc.strong_count() > 0 && e.doc.as_ptr() != Rc::as_ptr(doc));
