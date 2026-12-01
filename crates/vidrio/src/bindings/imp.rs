@@ -2774,7 +2774,19 @@ fn selection(agent: &mut Agent, state: &RealmState, inv: &Invocation) -> R {
             IdlValue::Bool(contained)
         }
         Op::Selection_stringifier => {
-            string(current.map_or(String::new(), |(_, id)| doc.borrow().range_to_string(id)))
+            // The text as rendered: with the text-transform of each text
+            // node's parent.
+            let pieces = current.map_or(Vec::new(), |(_, id)| doc.borrow().range_text_pieces(id));
+            let mut s = String::new();
+            for (node, text) in pieces {
+                let parent = doc.borrow().parent(node);
+                let style = parent.and_then(|p| crate::css::style::computed_style(&doc, p));
+                match style {
+                    Some(st) => s.push_str(&crate::layout::text::transform(&text, &st, false)),
+                    None => s.push_str(&text),
+                }
+            }
+            string(s)
         }
         op => return not_implemented(agent, op),
     })

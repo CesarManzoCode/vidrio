@@ -20,7 +20,7 @@ mod inline;
 pub(crate) mod linebreak;
 mod positioned;
 mod table;
-mod text;
+pub(crate) mod text;
 pub(crate) mod values;
 
 use std::collections::HashMap;

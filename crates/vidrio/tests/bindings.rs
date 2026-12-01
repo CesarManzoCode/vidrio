@@ -630,3 +630,26 @@ fn range_insertion_adopts_foreign_nodes_only_when_it_inserts() {
         "HierarchyRequestError,true,true,InvalidNodeTypeError,true,x,text"
     );
 }
+
+#[test]
+fn selection_text_is_transformed() {
+    let (mut agent, realm) = window(
+        "<!doctype html><span id=m style='text-transform: math-auto'>x</span>\
+         <span id=k style='text-transform: full-size-kana'>ぁ</span>\
+         <span id=u style='text-transform: uppercase'>ab</span>",
+    );
+    let r = run(
+        &mut agent,
+        realm,
+        "var s = getSelection(); var out = [];
+         for (var id of ['m', 'k', 'u']) {
+           var t = document.getElementById(id).firstChild;
+           s.setBaseAndExtent(t, 0, t, t.length);
+           out.push(s.toString());
+         }
+         var r = document.createRange(); r.selectNodeContents(document.getElementById('u'));
+         out.push(r.toString());
+         out.join()",
+    );
+    assert_eq!(r, "\u{1D465},あ,AB,ab");
+}

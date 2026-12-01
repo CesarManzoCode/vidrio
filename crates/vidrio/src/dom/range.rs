@@ -394,28 +394,37 @@ impl Document {
 
     /// The range stringifier (`toString()`).
     pub fn range_to_string(&self, id: RangeId) -> String {
+        self.range_text_pieces(id)
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect()
+    }
+
+    /// The text of the range, in pieces with the text node of each
+    /// (`toString()` concatenates them).
+    pub fn range_text_pieces(&self, id: RangeId) -> Vec<(NodeId, String)> {
         let r = self.range(id);
         let (sn, so, en, eo) = (r.start.node, r.start.offset, r.end.node, r.end.offset);
         let text = |n: NodeId| self.character_data(n).unwrap_or("");
         if sn == en && self.is_text_node(sn) {
-            return utf16_substring(text(sn), so, eo.saturating_sub(so));
+            return vec![(sn, utf16_substring(text(sn), so, eo.saturating_sub(so)))];
         }
-        let mut s = String::new();
+        let mut out = Vec::new();
         if self.is_text_node(sn) {
-            s.push_str(&utf16_substring(text(sn), so, usize::MAX));
+            out.push((sn, utf16_substring(text(sn), so, usize::MAX)));
         }
         let common = self.common_ancestor_container(id);
         let mut n = Some(common);
         while let Some(c) = n {
             if self.is_text_node(c) && self.is_contained(c, &r) {
-                s.push_str(text(c));
+                out.push((c, text(c).to_string()));
             }
             n = self.following(c, Some(common));
         }
         if self.is_text_node(en) {
-            s.push_str(&utf16_substring(text(en), 0, eo));
+            out.push((en, utf16_substring(text(en), 0, eo)));
         }
-        s
+        out
     }
 
     // ----- content manipulation (DOM §5.5) ---------------------------------

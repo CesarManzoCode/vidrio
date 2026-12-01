@@ -505,7 +505,7 @@ pub(crate) fn is_word_separator(c: char) -> bool {
 
 /// The `text-transform` of `style` applied to `text` (css-text-3 §2.1):
 /// `uppercase`, `lowercase` and `capitalize` with the full case mappings,
-/// `full-width` and `full-size-kana`. `prev_letter` says whether the
+/// `full-width`, `full-size-kana` and `math-auto`. `prev_letter` says whether the
 /// character before `text` in the inline formatting context ends a word
 /// in progress (for `capitalize`).
 pub(crate) fn transform(text: &str, style: &ComputedStyle, prev_letter: bool) -> String {
@@ -551,7 +551,36 @@ pub(crate) fn transform(text: &str, style: &ComputedStyle, prev_letter: bool) ->
             *c = full_size_kana(*c);
         }
     }
+    // `math-auto` applies to a run of a single character (css-text-4
+    // §2.1).
+    if words.contains(&"math-auto") && cps.len() == 1 {
+        cps[0] = math_italic(cps[0]);
+    }
     cps.into_iter().filter_map(char::from_u32).collect()
+}
+
+/// The italic mapping of MathML Core §8.2 (`text-transform: math-auto`).
+fn math_italic(c: u32) -> u32 {
+    match c {
+        0x68 => 0x210E,
+        0x41..=0x5A => 0x1D434 + c - 0x41,
+        0x61..=0x7A => 0x1D44E + c - 0x61,
+        0x131 => 0x1D6A4,
+        0x237 => 0x1D6A5,
+        0x3A2 => c,
+        0x391..=0x3A9 => 0x1D6E2 + c - 0x391,
+        0x3F4 => 0x1D6F3,
+        0x2207 => 0x1D6FB,
+        0x3B1..=0x3C9 => 0x1D6FC + c - 0x3B1,
+        0x2202 => 0x1D715,
+        0x3F5 => 0x1D716,
+        0x3D1 => 0x1D717,
+        0x3F0 => 0x1D718,
+        0x3D5 => 0x1D719,
+        0x3F1 => 0x1D71A,
+        0x3D6 => 0x1D71B,
+        _ => c,
+    }
 }
 
 /// Letters and numbers start and continue words for `capitalize`.
