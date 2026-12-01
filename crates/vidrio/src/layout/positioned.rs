@@ -285,7 +285,17 @@ fn definite_height(f: &Fragment) -> bool {
 /// The frame inside `f` given the frame `f` is in.
 fn inner_frame(f: &Fragment, frame: Frame, view: &Viewport) -> Frame {
     let mut inner = frame;
-    if is_block_container(f) {
+    // An anonymous block is not a containing block: its boxes resolve
+    // their offsets against the box around it.
+    if is_block_container(f)
+        && !matches!(
+            f.kind,
+            FragmentKind::Block {
+                anonymous: true,
+                ..
+            }
+        )
+    {
         inner.cb = f.content_rect();
         inner.cb_definite_height = definite_height(f);
         inner.cb_rtl = f.style.rtl();
@@ -313,7 +323,17 @@ fn frame_at(root: &Fragment, path: &[usize], initial: Frame, view: &Viewport) ->
 
 /// Moves the relatively and sticky positioned boxes of `f`'s subtree.
 fn offsets(f: &mut Fragment, frame: Frame, view: &Viewport) {
-    if is_box(f) {
+    // An anonymous block is positioned when it carries the offset of a
+    // relatively positioned inline box split around a block.
+    if is_box(f)
+        || matches!(
+            f.kind,
+            FragmentKind::Block {
+                anonymous: true,
+                ..
+            }
+        )
+    {
         let (dx, dy) = match values::position(&f.style) {
             Position::Relative => relative_offset(&f.style, frame),
             Position::Sticky => sticky_offset(f, frame),

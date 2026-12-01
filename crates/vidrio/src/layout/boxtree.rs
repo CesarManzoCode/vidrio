@@ -563,6 +563,38 @@ impl Sink {
             })
             .collect();
         self.flush(parent);
+        // The offset of a relatively positioned inline box moves the
+        // blocks inside it too (CSS 2 §9.2.1.1): each such box gets an
+        // anonymous wrapper with its position and insets.
+        let mut b = b;
+        for ib in reopen.iter().rev() {
+            let st = &ib.style;
+            if st.text("position") != "relative" {
+                continue;
+            }
+            let mut style = (*anonymous_style(parent)).clone();
+            for name in ["position", "top", "right", "bottom", "left"] {
+                if let Some(v) = st.get(name) {
+                    style = style.with_value(name, v.clone());
+                }
+            }
+            b = BoxNode {
+                style: Rc::new(style),
+                node: None,
+                pseudo: None,
+                kind: BoxKind::Container(Container {
+                    contents: Contents::Blocks(vec![b]),
+                    anonymous: true,
+                    bfc_root: false,
+                    inline_level: false,
+                    marker: None,
+                    first_line: None,
+                    control: None,
+                    single_line: false,
+                    table: TableRole::None,
+                }),
+            };
+        }
         self.blocks.push(b);
         for b in reopen {
             self.open(b);

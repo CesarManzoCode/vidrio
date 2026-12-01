@@ -279,3 +279,18 @@ fn stretch_limits_in_flow_and_absolute_boxes() {
     assert_eq!(rect(&d, &t, "b"), r(20.0, 15.0, 80.0, 40.0));
     assert_eq!(rect(&d, &t, "c"), r(0.0, 5.0, 100.0, 35.0));
 }
+
+#[test]
+fn a_relative_inline_moves_the_blocks_inside_it() {
+    // CSS 2 §9.2.1.1; the block's own percentages resolve against the
+    // 100×100 div, not the anonymous block around it.
+    let Some((d, t)) = lay(concat!(
+        "<div style='width:100px; height:100px'>",
+        "<span style='position:relative; top:100%; left:30px'>",
+        "<div id=a style='width:10px; height:10px; position:relative; top:-50%'></div>",
+        "</span></div>",
+    )) else {
+        return;
+    };
+    assert_eq!(rect(&d, &t, "a"), r(30.0, 50.0, 10.0, 10.0));
+}
