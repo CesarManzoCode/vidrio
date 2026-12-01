@@ -133,6 +133,8 @@ pub enum Func {
     Exp,
     Abs,
     Sign,
+    /// `progress()`; false with `no-clamp`.
+    Progress(bool),
 }
 
 impl Func {
@@ -158,6 +160,7 @@ impl Func {
             Func::Exp => "exp",
             Func::Abs => "abs",
             Func::Sign => "sign",
+            Func::Progress(_) => "progress",
         }
     }
 }
@@ -197,7 +200,7 @@ pub struct Math {
 
 const MATH_FUNCTIONS: &[&str] = &[
     "calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos",
-    "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign",
+    "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "progress",
 ];
 
 /// True if `name` is a math function.
@@ -368,6 +371,28 @@ impl Parser<'_> {
             "exp" if n == 1 => Func::Exp,
             "abs" if n == 1 => Func::Abs,
             "sign" if n == 1 => Func::Sign,
+            "progress" if n == 3 => {
+                // `progress([no-clamp]? value, start, end)` (css-values-5).
+                let first: Vec<&ComponentValue> =
+                    parts[0].iter().skip_while(|c| c.is_whitespace()).collect();
+                let no_clamp = first
+                    .first()
+                    .and_then(|c| c.ident())
+                    .is_some_and(|i| i.eq_ignore_ascii_case("no-clamp"));
+                let mut nodes = sums(&parts[1..])?;
+                let value = if no_clamp {
+                    let at = parts[0].iter().position(|c| c.ident().is_some())? + 1;
+                    let rest = &parts[0][at..];
+                    if !rest.first().is_some_and(ComponentValue::is_whitespace) {
+                        return None;
+                    }
+                    self.sum(rest)?
+                } else {
+                    self.sum(parts[0])?
+                };
+                nodes.insert(0, value);
+                return Some(Node::Func(Func::Progress(!no_clamp), nodes));
+            }
             _ => return None,
         };
         Some(Node::Func(f, sums(&parts)?))
@@ -416,6 +441,17 @@ pub fn type_of(n: &Node, percent: PercentAs) -> Option<Type> {
                 type_of(args.first()?, percent)?;
                 Some(Type::NUMBER)
             }
+            // A ratio of three values of one type; percentages that do
+            // not resolve in the property still compare with each other.
+            Func::Progress(_) => same(args)
+                .or_else(|| {
+                    let p = PercentAs::Percent;
+                    let first = type_of(args.first()?, p)?;
+                    args.iter()
+                        .all(|a| type_of(a, p) == Some(first))
+                        .then_some(first)
+                })
+                .map(|_| Type::NUMBER),
             Func::Sin | Func::Cos | Func::Tan => {
                 let t = type_of(args.first()?, percent)?;
                 (t == Type::NUMBER || t == Type::base(Category::Angle)).then_some(Type::NUMBER)
@@ -870,6 +906,7 @@ fn simplify_func(f: Func, mut args: Vec<Node>) -> Node {
                     }
                     Node::Dimension(v[0].atan2(v[1]).to_degrees(), "deg".to_string())
                 }
+                Func::Progress(clamp) => Node::Number(progress(clamp, v[0], v[1], v[2])),
                 Func::Pow => Node::Number(v[0].powf(v[1])),
                 Func::Sqrt => Node::Number(v[0].sqrt()),
                 Func::Exp => Node::Number(v[0].exp()),
@@ -890,6 +927,16 @@ fn simplify_func(f: Func, mut args: Vec<Node>) -> Node {
             result
         }
     }
+}
+
+/// `progress()` of `v` from `start` to `end`: 0 at the start, also when
+/// both ends meet; clamped to [0, 1] unless `no-clamp`.
+fn progress(clamp: bool, v: f64, start: f64, end: f64) -> f64 {
+    if v == start || (clamp && start == end) {
+        return 0.0;
+    }
+    let r = (v - start) / (end - start);
+    if clamp { r.clamp(0.0, 1.0) } else { r }
 }
 
 fn unreachable_min_max(args: &mut Vec<Node>) -> Node {
@@ -1022,6 +1069,9 @@ pub fn serialize_node(n: &Node, nested: bool) -> String {
                 }
             }
             parts.extend(args.iter().map(|a| serialize_node(a, false)));
+            if *f == Func::Progress(false) {
+                parts[0] = format!("no-clamp {}", parts[0]);
+            }
             format!("{}({})", f.name(), parts.join(", "))
         }
     }

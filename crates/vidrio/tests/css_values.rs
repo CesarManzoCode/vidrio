@@ -171,6 +171,24 @@ fn transform_functions_check_and_simplify_their_arguments() {
     }
 }
 
+#[test]
+fn progress_is_a_clamped_ratio() {
+    let b = DeclarationBlock::parse(
+        "opacity: calc(0.5 * progress(200px, 0px, 100px)); \
+         width: calc(50px * progress(no-clamp 300px, 0px, 100px)); \
+         flex-grow: progress(no-clamp 0rad, 1rad, 1rad); \
+         order: progress(10em, 0px, 10em); \
+         transform: scale(progress(no-clamp 10em, 0px, 10rem))",
+    );
+    assert_eq!(
+        b.serialize(),
+        "opacity: calc(0.5); width: calc(150px); flex-grow: calc(-infinity); \
+         order: progress(10em, 0px, 10em); transform: scale(progress(no-clamp 10em, 0px, 10rem));"
+    );
+    let b = DeclarationBlock::parse("opacity: progress(1px, 0, 1)");
+    assert_eq!(b.serialize(), "", "the arguments have one type");
+}
+
 // ----- colors ----------------------------------------------------------------------------
 
 fn absolute(text: &str) -> Absolute {
