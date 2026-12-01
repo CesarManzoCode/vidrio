@@ -324,3 +324,23 @@ fn inline_box_edges_follow_the_box_direction() {
     // left padding (its end side) is on the left of its content too.
     assert_eq!(rect(&d, &t, "b"), r(30.0, 10.0, 40.0, 10.0));
 }
+
+#[test]
+fn a_block_in_an_inline_cuts_its_edges() {
+    // The parts of a span around a block have no border on the sides
+    // where the block split them.
+    let Some((d, t)) = lay(concat!(
+        "<span id=s style='border: 3px solid'>X<div>Y</div>Z</span>",
+        "<span id=r dir=rtl style='display: block'><span id=q style='border: 3px solid'>X<div>Y</div>Z</span></span>",
+    )) else {
+        return;
+    };
+    let sides = |id: &str| {
+        t.fragments_of(element(&d, id))
+            .iter()
+            .map(|f| (f.border.left, f.border.right))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sides("s"), vec![(3.0, 0.0), (0.0, 3.0)]);
+    assert_eq!(sides("q"), vec![(0.0, 3.0), (3.0, 0.0)]);
+}

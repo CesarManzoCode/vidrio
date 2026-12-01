@@ -1586,6 +1586,13 @@ fn build_line(
             .any(|x| x.is_some_and(|x| (x - x_min).abs() < EPS));
         let right_edge = |x: Option<f64>, w: f64| x.is_some_and(|x| (x + w - x_max).abs() < EPS);
         let right = right_edge(open_x, p.edges[b].0) || right_edge(close_x, p.edges[b].1);
+        // A side where a block-in-inline split the box has no edge.
+        let (cut_start, cut_end) = (ib.split_start, ib.split_end);
+        let (left, right) = if ib.style.rtl() {
+            (left && !cut_end, right && !cut_start)
+        } else {
+            (left && !cut_start, right && !cut_end)
+        };
         let bx = x_min + if left { m.left } else { 0.0 };
         let bx2 = x_max - if right { m.right } else { 0.0 };
         let baseline = base_of(group[b]) + off[b];
