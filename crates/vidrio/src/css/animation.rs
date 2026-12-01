@@ -172,9 +172,7 @@ impl Easing {
     pub fn apply(&self, x: f64, before: bool) -> f64 {
         match *self {
             Easing::Linear => x,
-            // Single precision, as the engines the tests come from: a
-            // value that is 0.3 up to rounding interpolates as 0.3.
-            Easing::CubicBezier(x1, y1, x2, y2) => cubic_bezier(x1, y1, x2, y2, x) as f32 as f64,
+            Easing::CubicBezier(x1, y1, x2, y2) => cubic_bezier(x1, y1, x2, y2, x),
             Easing::Steps(n, start, end) => {
                 let n = f64::from(n);
                 let mut step = (x * n).floor();
@@ -1474,20 +1472,18 @@ mod tests {
              e.style.color = 'black'; getComputedStyle(e).color; var b = (8 * 0.3 - 1) / 6; \
              e.style.transitionDuration = '100s'; e.style.transitionDelay = '-50s'; \
              e.style.transitionTimingFunction = 'cubic-bezier(0, ' + b + ', 1, ' + b + ')'; \
-             e.style.transitionProperty = 'color'; e.style.color = 'orange'; getComputedStyle(e).color + '|' + e.style.transitionTimingFunction",
+             e.style.transitionProperty = 'color'; e.style.color = 'orange'; \
+             var w = document.createElement('div'); document.body.append(w); \
+             w.style.backgroundColor = 'white'; getComputedStyle(w).backgroundColor; \
+             w.style.transitionDuration = '100s'; w.style.transitionDelay = '-50s'; \
+             w.style.transitionTimingFunction = e.style.transitionTimingFunction; \
+             w.style.transitionProperty = 'background-color'; \
+             w.style.backgroundColor = 'orange'; getComputedStyle(e).color + '|' + getComputedStyle(w).backgroundColor + '|' + e.style.transitionTimingFunction",
         );
         assert_eq!(
             r,
-            "rgb(77, 50, 0)|cubic-bezier(0, 0.2333333333333333, 1, 0.2333333333333333)"
+            "rgb(77, 50, 0)|rgb(255, 228, 179)|cubic-bezier(0, 0.2333333333333333, 1, 0.2333333333333333)"
         );
-    }
-
-    #[test]
-    fn bezier_progress_rounds_as_single_precision() {
-        // (8 × 0.3 - 1) / 6 in the curve gives 0.29999999999999993 at 0.5.
-        let b = (8.0 * 0.3 - 1.0) / 6.0;
-        let e = Easing::CubicBezier(0.0, b, 1.0, b);
-        assert_eq!(e.apply(0.5, false), 0.3_f32 as f64);
     }
 
     #[test]
