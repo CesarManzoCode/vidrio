@@ -320,6 +320,24 @@ fn interpolate_value(a: &Value, b: &Value, t: f64, current: Absolute) -> Option<
         }
         // Flexible lengths only interpolate with each other.
         (Value::Dimension(_, u), _) | (_, Value::Dimension(_, u)) if u == "fr" => return None,
+        // A length and a percentage: a percentage with a length term that
+        // is left out when it is 0.
+        (Value::Dimension(x, u), Value::Percentage(y))
+        | (Value::Percentage(y), Value::Dimension(x, u))
+            if u == "px" =>
+        {
+            let (px, pct) = if matches!(a, Value::Dimension(..)) {
+                (lerp(*x, 0.0, t), lerp(0.0, *y, t))
+            } else {
+                (lerp(0.0, *x, t), lerp(*y, 0.0, t))
+            };
+            if px == 0.0 {
+                Value::Percentage(pct)
+            } else {
+                let text = format!("calc({}% + {}px)", number(pct), number(px));
+                Value::Raw(tokenize(&text))
+            }
+        }
         (
             Value::Dimension(..) | Value::Percentage(_) | Value::Math(_),
             Value::Dimension(..) | Value::Percentage(_) | Value::Math(_),
@@ -547,13 +565,17 @@ pub fn interpolate(
     if a.text == b.text {
         return Some(a.clone());
     }
-    let (Some(va), Some(vb)) = (&a.values, &b.values) else {
+    let (Some(va_orig), Some(vb_orig)) = (&a.values, &b.values) else {
         return None;
     };
+    let (va, vb) = (va_orig, vb_orig);
     if name == "aspect-ratio" {
         return interpolate_ratio(va, vb, t, style);
     }
     let (va, vb) = (as_animated(name, va), as_animated(name, vb));
+    // A keyword stands for its value only between the end points.
+    let keywords = matches!(name, "letter-spacing" | "word-spacing" | "font-style")
+        && (&va != va_orig || &vb != vb_orig);
     let (va, vb) = if is_sides(name) {
         (four_sides(&va), four_sides(&vb))
     } else {
@@ -565,11 +587,12 @@ pub fn interpolate(
     } else {
         values
     };
-    // The end points are the values themselves.
-    if t == 0.0 {
+    // The end points are the values themselves, unless they interpolate
+    // as a different type (a calc() mix, a padded or repeated list).
+    if keywords && t == 0.0 {
         return Some(a.clone());
     }
-    if t == 1.0 {
+    if keywords && t == 1.0 {
         return Some(b.clone());
     }
     let ctx = super::style::context_of(style);
@@ -594,7 +617,51 @@ fn as_animated(name: &str, v: &[Value]) -> Vec<Value> {
             Value::Keyword("oblique".to_string()),
             Value::Dimension(14.0, "deg".to_string()),
         ],
+        // A corner radius of one value is the same in both axes.
+        (n, [x]) if n.starts_with("border-") && n.ends_with("-radius") => {
+            vec![x.clone(), x.clone()]
+        }
+        ("background-position-x" | "background-position-y", _) => split_commas(v)
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, layer)| {
+                let mut out = if i > 0 {
+                    vec![Value::Comma]
+                } else {
+                    Vec::new()
+                };
+                out.extend(position_offset(layer));
+                out
+            })
+            .collect(),
         _ => v.to_vec(),
+    }
+}
+
+/// A `background-position-x` or `-y` layer as a length-percentage:
+/// `left` and `top` are 0%, `center` 50%, `right` and `bottom` 100%, and
+/// an offset from the far edge subtracts from 100%.
+fn position_offset(layer: &[Value]) -> Vec<Value> {
+    let edge = |k: &str| match k {
+        "left" | "top" => Some(0.0),
+        "center" => Some(50.0),
+        "right" | "bottom" => Some(100.0),
+        _ => None,
+    };
+    match layer {
+        [Value::Keyword(k)] => match edge(k) {
+            Some(p) => vec![Value::Percentage(p)],
+            None => layer.to_vec(),
+        },
+        [Value::Keyword(k), off] => match k.as_str() {
+            "left" | "top" => vec![off.clone()],
+            "right" | "bottom" => vec![Value::Raw(tokenize(&format!(
+                "calc(100% - {})",
+                off.to_css()
+            )))],
+            _ => layer.to_vec(),
+        },
+        _ => layer.to_vec(),
     }
 }
 
@@ -864,7 +931,17 @@ impl Animator {
     ) -> ComputedStyle {
         self.seen.push(element);
         let style = self.animations(doc, element, style, parent);
-        self.transitions(element, style, before)
+        let mut out = self.transitions(element, style, before);
+        // A border side whose style is `none` or `hidden` has no width,
+        // whatever its animated value.
+        for side in ["top", "right", "bottom", "left"] {
+            let width = format!("border-{side}-width");
+            let style = out.text(&format!("border-{side}-style"));
+            if (style == "none" || style == "hidden") && out.text(&width) != "0px" {
+                out = out.with_value(&width, CValue::length(0.0));
+            }
+        }
+        out
     }
 
     /// Stores the state for the next recalculation.
@@ -1384,6 +1461,25 @@ mod tests {
              [getComputedStyle(t).aspectRatio, getComputedStyle(t).letterSpacing, getComputedStyle(t).borderLeftWidth].join('|')",
         );
         assert_eq!(r, "1 / 1|10px|13px");
+    }
+
+    #[test]
+    fn end_points_interpolate_as_their_common_type() {
+        // Transitions at their start (t = 0) and end (t = 1).
+        let r = run("function at(prop, from, to, end) { \
+               var e = document.createElement('div'); document.body.append(e); \
+               e.style.setProperty(prop, from); getComputedStyle(e).getPropertyValue(prop); \
+               e.style.transition = prop + ' 100s ' + (end ? 'steps(1, start)' : 'steps(1, end)') + ' -50s'; \
+               e.style.setProperty(prop, to); return getComputedStyle(e).getPropertyValue(prop); } \
+             [at('border-top-left-radius', '10px', '100%', 0), at('border-top-left-radius', '10px', '100%', 1), \
+              at('border-top-left-radius', '20px', '10px 30px', 0), \
+              at('background-position-x', 'left', 'right', 1), \
+              at('box-shadow', 'none', '2px 2px 0px 0px black', 0), \
+              at('border-left-width', '10px', '20px', 1)].join('|')");
+        assert_eq!(
+            r,
+            "calc(0% + 10px)|100%|20px|100%|rgba(0, 0, 0, 0) 0px 0px 0px 0px|0px"
+        );
     }
 
     #[test]

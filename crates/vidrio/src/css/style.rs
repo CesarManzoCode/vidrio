@@ -43,7 +43,7 @@ pub struct CValue {
 }
 
 impl CValue {
-    fn length(px: f64) -> CValue {
+    pub(crate) fn length(px: f64) -> CValue {
         CValue {
             text: format!("{}px", super::values::number(px)),
             values: Some(vec![Value::Dimension(px, "px".to_string())]),
