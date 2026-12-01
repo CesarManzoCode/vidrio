@@ -99,6 +99,7 @@ pub fn parse_into(doc: &mut Document, input: &str) -> Result<(), XmlError> {
         open: Vec::new(),
         scopes: vec![HashMap::new()],
         entities: HashMap::new(),
+        html_entities: false,
         text: String::new(),
         seen_root: false,
     };
@@ -185,6 +186,20 @@ struct RawAttr {
 /// against entity expansion bombs).
 const MAX_ENTITY_DEPTH: usize = 16;
 
+/// The public identifiers whose DTD the user agent replaces with the
+/// HTML named character references (HTML §14.2).
+const XHTML_PUBLIC_IDS: &[&str] = &[
+    "-//W3C//DTD XHTML 1.0 Transitional//EN",
+    "-//W3C//DTD XHTML 1.1//EN",
+    "-//W3C//DTD XHTML 1.0 Strict//EN",
+    "-//W3C//DTD XHTML 1.0 Frameset//EN",
+    "-//W3C//DTD XHTML Basic 1.0//EN",
+    "-//W3C//DTD XHTML 1.1 plus MathML 2.0//EN",
+    "-//W3C//DTD XHTML 1.1 plus MathML 2.0 plus SVG 1.1//EN",
+    "-//W3C//DTD MathML 2.0//EN",
+    "-//WAPFORUM//DTD XHTML Mobile 1.0//EN",
+];
+
 struct Parser<'a> {
     input: Vec<char>,
     pos: usize,
@@ -197,6 +212,9 @@ struct Parser<'a> {
     scopes: Vec<HashMap<String, String>>,
     /// The internal general entities of the document type declaration.
     entities: HashMap<String, String>,
+    /// The doctype names an XHTML or MathML DTD: the HTML named
+    /// character references are defined.
+    html_entities: bool,
     /// Character data not yet flushed into a Text node.
     text: String,
     seen_root: bool,
@@ -456,6 +474,9 @@ impl Parser<'_> {
             self.skip_space();
         }
         self.expect(">")?;
+        // These public identifiers stand for a DTD with the HTML named
+        // character references (HTML §14.2).
+        self.html_entities = XHTML_PUBLIC_IDS.contains(&public_id.as_str());
         let node = self.doc.create_document_type(&name, &public_id, &system_id);
         self.append(node);
         Ok(())
@@ -609,6 +630,20 @@ impl Parser<'_> {
             return self.error("entity references nest too deeply");
         }
         let Some(value) = self.entities.get(name) else {
+            if self.html_entities {
+                let key = format!("{name};");
+                let found = crate::generated::html_entities::ENTITIES
+                    .binary_search_by(|(n, _, _)| n.as_bytes().cmp(key.as_bytes()))
+                    .ok()
+                    .map(|i| crate::generated::html_entities::ENTITIES[i]);
+                if let Some((_, a, b)) = found {
+                    return Ok([a, b]
+                        .iter()
+                        .filter(|&&c| c != 0)
+                        .filter_map(|&c| char::from_u32(c))
+                        .collect());
+                }
+            }
             return self.error(&format!("undefined entity '{name}'"));
         };
         // The replacement text may hold references of its own.
@@ -878,6 +913,21 @@ mod tests {
             matches!(&kids[3], NodeData::ProcessingInstruction { target, data } if target == "p" && data == "d")
         );
         assert!(d.doctype().is_some());
+    }
+
+    #[test]
+    fn xhtml_doctypes_define_the_html_entities() {
+        let xhtml = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \
+                     \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">";
+        let d = parse(&format!("{xhtml}<r>a&nbsp;&eacute;&nGt;</r>")).unwrap();
+        let r = d.document_element().unwrap();
+        assert_eq!(
+            d.data(d.first_child(r).unwrap()),
+            &NodeData::Text("a\u{a0}\u{e9}\u{226b}\u{20d2}".to_string())
+        );
+        // Without such a doctype they stay undefined.
+        assert!(parse("<r>&nbsp;</r>").is_err());
+        assert!(parse("<!DOCTYPE r SYSTEM \"x\"><r>&nbsp;</r>").is_err());
     }
 
     #[test]
