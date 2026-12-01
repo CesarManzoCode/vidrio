@@ -65,6 +65,7 @@ pub fn call(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> Opti
         "HTMLElement" => html_element(agent, inv, member),
         "HTMLTemplateElement" => template_element(agent, inv, member),
         "HTMLImageElement" => image_element(agent, inv, member),
+        "HTMLCanvasElement" => canvas_element(agent, inv, member),
         "HTMLHyperlinkElementUtils" | "HyperlinkElementUtils" => {
             super::hyperlink::hyperlink(agent, inv, member)
         }
@@ -1280,6 +1281,30 @@ fn image_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R>
         Reflect::Bool => set_bool_attr(agent, &doc, el, attr, inv.bool(0)),
         Reflect::String | Reflect::Url => set_attr(agent, &doc, el, attr, &inv.str(0)),
     }
+    Some(Ok(IdlValue::Undefined))
+}
+
+/// `width` and `height` of a `canvas`: unsigned longs reflecting their
+/// attributes with defaults 300 and 150 (HTML §4.12.5).
+fn canvas_element(agent: &mut Agent, inv: &Invocation, member: &str) -> Option<R> {
+    let (attr, default) = match member {
+        "get_width" | "set_width" => ("width", 300),
+        "get_height" | "set_height" => ("height", 150),
+        _ => return None,
+    };
+    let (doc, el) = this_node(inv)?;
+    if member.starts_with("get_") {
+        let v = doc
+            .borrow()
+            .get_attribute(el, attr)
+            .and_then(crate::css::hints::parse_non_negative_integer)
+            .filter(|v| *v <= 2_147_483_647)
+            .unwrap_or(default);
+        return Some(Ok(IdlValue::UInt(u64::from(v))));
+    }
+    let v = inv.arg(0).as_f64() as u64;
+    let v = if v > 2_147_483_647 { default.into() } else { v };
+    set_attr(agent, &doc, el, attr, &v.to_string());
     Some(Ok(IdlValue::Undefined))
 }
 

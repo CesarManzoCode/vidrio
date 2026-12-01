@@ -709,3 +709,20 @@ fn inner_text_setters_insert_line_breaks() {
     );
     assert_eq!(r, "a<br>b<br>cx|abcx");
 }
+
+#[test]
+fn canvas_dimensions_reflect_with_defaults() {
+    let (mut agent, realm) = window(PAGE);
+    let r = run(
+        &mut agent,
+        realm,
+        "var c = document.createElement('canvas');
+         var out = [c.width, c.height];
+         c.width = 20; c.setAttribute('height', 'x');
+         out.push(c.width, c.getAttribute('width'), c.height);
+         c.height = 4294967295;
+         out.push(c.getAttribute('height'));
+         out.join()",
+    );
+    assert_eq!(r, "300,150,20,20,150,150");
+}
