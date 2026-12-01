@@ -229,13 +229,24 @@ pub(crate) fn compute_tokens(name: &str, tokens: &[Token], ctx: &Context) -> Opt
 }
 
 /// The advance of "0" in the first family of computed `font-family`
-/// `families` that the system has (vault/CONTRACT.md D-15), in ems: the
-/// `ch` unit (css-values-4 §6.1.1). Web fonts are not known here: a list
-/// of web fonts only gets the default serif's.
+/// `families` that the document's loaded web fonts or the system have
+/// (vault/CONTRACT.md D-15), in ems: the `ch` unit (css-values-4 §6.1.1).
 pub(crate) fn ch_ratio(families: &str) -> f64 {
     use vgfx::font::system::{Family, FontIndex, Generic};
     thread_local! {
         static CACHE: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+    }
+    let web = WEB_CH.with(|w| {
+        let w = w.borrow();
+        families.split(',').find_map(|f| {
+            let f = f.trim().trim_matches(|c| c == '"' || c == '\'');
+            w.iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(f))
+                .map(|(_, r)| *r)
+        })
+    });
+    if let Some(r) = web {
+        return r;
     }
     if let Some(r) = CACHE.with(|c| c.borrow().get(families).copied()) {
         return r;
@@ -893,7 +904,7 @@ fn recalc(
 
 struct CacheEntry {
     doc: Weak<RefCell<Document>>,
-    key: (u64, u64, (u32, u32)),
+    key: (u64, u64, (u32, u32), usize),
     map: Rc<StyleMap>,
 }
 
@@ -902,6 +913,8 @@ thread_local! {
     /// The viewport of the document whose styles are being computed
     /// (an iframe's is its content box).
     static VIEWPORT: Cell<(f64, f64)> = const { Cell::new((800.0, 600.0)) };
+    /// The `ch` of each loaded web font family of that document.
+    static WEB_CH: RefCell<Vec<(String, f64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The styles of `doc`: recalculated completely when a node, an
@@ -912,10 +925,12 @@ pub fn styles(doc: &DocRef) -> Rc<StyleMap> {
     let env = Environment::default();
     cascade::ua_sheet();
     let sheets = cascade::tree_sheets(doc, &env);
+    let web = crate::bindings::fonts::web_faces(doc);
     let key = (
         doc.borrow().style_generation(),
         om::sheets_generation(),
         viewport,
+        web.len(),
     );
     let cached = CACHE.with(|c| {
         c.borrow()
@@ -941,6 +956,20 @@ pub fn styles(doc: &DocRef) -> Rc<StyleMap> {
         .collect();
     let mut animator = super::animation::Animator::new(doc, keyframes);
     let outer = VIEWPORT.with(|v| v.replace((f64::from(viewport.0), f64::from(viewport.1))));
+    let mut web_ch: Vec<(String, f64)> = Vec::new();
+    for f in &web {
+        if web_ch
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(&f.family))
+        {
+            continue;
+        }
+        if let Some(g) = f.face.glyph_index('0' as u32) {
+            let r = f64::from(f.face.advance(g)) / f64::from(f.face.units_per_em());
+            web_ch.push((f.family.clone(), r));
+        }
+    }
+    let outer_web = WEB_CH.with(|w| w.replace(web_ch));
     let map = Rc::new(recalc(
         &doc.borrow(),
         &stylist,
@@ -949,6 +978,7 @@ pub fn styles(doc: &DocRef) -> Rc<StyleMap> {
     ));
     animator.finish();
     VIEWPORT.with(|v| v.set(outer));
+    WEB_CH.with(|w| *w.borrow_mut() = outer_web);
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         c.retain(|e| e.doc.strong_count() > 0 && e.doc.as_ptr() != Rc::as_ptr(doc));
@@ -1186,6 +1216,11 @@ mod tests {
         assert!((ch_ratio("serif") - 0.5).abs() < 1e-9);
         assert_eq!(ch_ratio("no-such-font, monospace"), ch_ratio("monospace"));
         assert_eq!(ch_ratio("\"no such font\""), ch_ratio("serif"));
+        // A loaded web font comes first.
+        WEB_CH.with(|w| *w.borrow_mut() = vec![("Ahem".to_string(), 1.0)]);
+        assert_eq!(ch_ratio("ahem, monospace"), 1.0);
+        assert_eq!(ch_ratio("\"other\", 'Ahem'"), 1.0);
+        WEB_CH.with(|w| w.borrow_mut().clear());
         let doc: DocRef = Rc::new(RefCell::new(crate::html::parse_document(
             "<p id=a style='font: 10px monospace; width: 10ch'></p>",
             true,
