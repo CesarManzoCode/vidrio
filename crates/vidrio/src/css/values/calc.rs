@@ -10,6 +10,7 @@
 use super::{Category, number, to_canonical, unit};
 use crate::css::parser::ComponentValue;
 use crate::css::tokenizer::Token;
+use std::cell::Cell;
 
 // ----- types ---------------------------------------------------------------------------
 
@@ -490,6 +491,11 @@ pub fn type_of(n: &Node, percent: PercentAs) -> Option<Type> {
     }
 }
 
+thread_local! {
+    /// min() and max() may combine percentages: they have no basis.
+    static COMBINE_PERCENT: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Parses a math function with percentages resolving as `percent`.
 pub fn parse(cv: &ComponentValue, percent: PercentAs) -> Option<Math> {
     parse_with(cv, percent, &[])
@@ -506,7 +512,10 @@ pub fn parse_with(cv: &ComponentValue, percent: PercentAs, symbols: &[&str]) -> 
     }
     let root = Parser { symbols }.function(name, args)?;
     let ty = type_of(&root, percent)?;
+    // Percentages without a basis (a number's) compare at once.
+    let outer = COMBINE_PERCENT.with(|c| c.replace(percent == PercentAs::Percent));
     let root = simplify(root, &Resolver::default());
+    COMBINE_PERCENT.with(|c| c.set(outer));
     Some(Math {
         root,
         ty,
@@ -842,7 +851,7 @@ fn simplify_func(f: Func, mut args: Vec<Node>) -> Node {
             let combine = if f == Func::Min { nan_min } else { nan_max };
             // Combine the children of each unit.
             let mut out: Vec<Node> = Vec::new();
-            let only = args.len() == 1;
+            let only = args.len() == 1 || COMBINE_PERCENT.with(Cell::get);
             for a in args {
                 // Percentages are not compared before they resolve: the
                 // basis may be negative (css-values-4 §10.10.1).
@@ -1102,7 +1111,9 @@ impl Math {
     /// Serializes the math function as a specified value (§10.13).
     pub fn to_css(&self) -> String {
         match &self.root {
-            Node::Func(..) => serialize_node(&self.root, false),
+            // A comparison function at the root serializes as itself.
+            Node::Func(Func::Min | Func::Max | Func::Clamp, _) => serialize_node(&self.root, false),
+            Node::Func(..) if !self.calc => serialize_node(&self.root, false),
             root => format!("calc({})", serialize_node(root, false)),
         }
     }

@@ -155,8 +155,10 @@ pub fn compute_math(m: &Math, ctx: &Context, basis: Option<f64>) -> Value {
     let finite = |v: f64, largest: f64| {
         if v.is_nan() {
             0.0
+        } else if v.is_infinite() {
+            largest.copysign(v)
         } else {
-            v.clamp(-largest, largest)
+            v
         }
     };
     let largest = f64::from(f32::MAX);
@@ -464,6 +466,7 @@ mod tests {
         assert_eq!(c("width", "calc(infinity * 1px)"), "33554400px");
         assert_eq!(c("margin-left", "calc(-infinity * 1px)"), "-33554400px");
         assert_eq!(c("width", "calc(NaN * 1px)"), "0px");
+        assert_eq!(c("width", "hypot(3e9px, 4e9px)"), "5000000000px");
         assert_eq!(c("animation-duration", "calc(NaN * 1s)"), "0s");
         assert_eq!(
             c("transition-delay", "calc(-infinity * 1s)"),

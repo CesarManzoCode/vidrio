@@ -183,6 +183,15 @@ fn clamp_takes_none_for_an_open_side() {
         "margin-top: min(2px, 3em); margin-left: max(1em, 2px); \
          margin-right: clamp(2em, 4px, min(6px, 7em)); text-indent: min(3%, 1%, 2px);"
     );
+    // Percentages of a number (opacity) have no basis and compare; a
+    // root function other than a comparison keeps its calc().
+    let b = DeclarationBlock::parse(
+        "opacity: max(50%, 0%); width: calc(pow(2, sign(1em - 18px)) * 1px)",
+    );
+    assert_eq!(
+        b.serialize(),
+        "opacity: calc(50%); width: calc(1px * pow(2, sign(1em - 18px)));"
+    );
 }
 
 #[test]
