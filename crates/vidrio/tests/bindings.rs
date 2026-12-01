@@ -605,3 +605,28 @@ fn reflected_attributes_without_their_own_implementation() {
     );
     assert_eq!(r, "|false|-1|0|false|x||true|3|until-found|7|false|false");
 }
+
+#[test]
+fn range_insertion_adopts_foreign_nodes_only_when_it_inserts() {
+    let (mut agent, realm) = window(PAGE);
+    let r = run(
+        &mut agent,
+        realm,
+        "var other = document.implementation.createHTMLDocument('');
+         var p = other.createElement('p'); other.body.append(p);
+         var c = document.createComment('c'); document.body.append(c);
+         var range = document.createRange(); range.setStart(c, 0);
+         var out = [];
+         try { range.insertNode(p); } catch (e) { out.push(e.name); }
+         out.push(p.ownerDocument === other, p.parentNode === other.body);
+         try { range.surroundContents(other); } catch (e) { out.push(e.name); }
+         range.selectNodeContents(document.getElementById('x'));
+         range.surroundContents(p);
+         out.push(p.ownerDocument === document, p.parentNode.id, p.textContent);
+         out.join()",
+    );
+    assert_eq!(
+        r,
+        "HierarchyRequestError,true,true,InvalidNodeTypeError,true,x,text"
+    );
+}

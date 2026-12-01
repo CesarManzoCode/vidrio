@@ -220,6 +220,75 @@ fn adopt_into(agent: &mut Agent, doc: &DocRef, (src, node): (DocRef, NodeId)) ->
     }
 }
 
+/// A node of `doc` of the same type as `node` of `src` (with children of
+/// the same types for a fragment): it throws what `node` would in the
+/// pre-insertion checks. `None` for a document node.
+fn stand_in(doc: &DocRef, src: &DocRef, node: NodeId) -> Option<NodeId> {
+    let s = src.borrow();
+    let mut d = doc.borrow_mut();
+    let one = |d: &mut crate::dom::Document, n: NodeId| match s.node_type(n) {
+        1 => Some(d.create_html_element("div")),
+        3 | 4 => Some(d.create_text("")),
+        7 => Some(d.create_processing_instruction("x", "")),
+        8 => Some(d.create_comment("")),
+        10 => Some(d.create_document_type("html", "", "")),
+        _ => None,
+    };
+    if s.node_type(node) != 11 {
+        return one(&mut d, node);
+    }
+    let fragment = d.create_document_fragment();
+    for c in s.children(node) {
+        if let Some(x) = one(&mut d, c) {
+            d.append_child(fragment, x);
+        }
+    }
+    Some(fragment)
+}
+
+/// `insertNode(node)` and `surroundContents(node)` of a range of `doc`
+/// with a node of another document `src`, in the order of DOM §5.5: the
+/// checks, the extraction (`surroundContents`), the removal of the new
+/// parent's children, then the insertion, which adopts the node.
+fn foreign_range_insert(
+    agent: &mut Agent,
+    doc: &DocRef,
+    id: RangeId,
+    src: &DocRef,
+    node: NodeId,
+    surround: bool,
+) -> JsResult<()> {
+    let kind = src.borrow().node_type(node);
+    let mut fragment = None;
+    if surround {
+        let r = doc.borrow().range_surround_check(id);
+        ok(agent, r)?;
+        if matches!(kind, 9..=11) {
+            return dom(agent, DomException::InvalidNodeTypeError);
+        }
+        let f = doc.borrow_mut().range_extract_contents(id);
+        fragment = Some(ok(agent, f)?);
+        if src.borrow().has_child_nodes(node) {
+            src.borrow_mut().replace_all(None, node);
+        }
+    }
+    let check = match stand_in(doc, src, node) {
+        Some(proxy) => doc.borrow().range_insert_check(id, proxy),
+        None => Err(DomException::HierarchyRequestError),
+    };
+    ok(agent, check)?;
+    let n = adopt_into(agent, doc, (src.clone(), node))?;
+    let r = doc.borrow_mut().range_insert_node(id, n);
+    ok(agent, r)?;
+    if let Some(f) = fragment {
+        let r = doc.borrow_mut().pre_insert(f, n, None).map(|_| ());
+        ok(agent, r)?;
+        let r = doc.borrow_mut().range_select_node(id, n);
+        ok(agent, r)?;
+    }
+    Ok(())
+}
+
 fn wrap(agent: &mut Agent, doc: &DocRef, node: NodeId) -> IdlValue {
     IdlValue::Object(wrap_node(agent, doc, node))
 }
@@ -2332,12 +2401,18 @@ fn range(agent: &mut Agent, state: &Rc<RealmState>, inv: &Invocation) -> R {
             wrap(agent, &doc, f)
         }
         Op::Range_insertNode | Op::Range_surroundContents => {
-            let n = arg_node(agent, inv, 0)?;
-            let n = adopt_into(agent, &doc, n)?;
+            let (src, node) = arg_node(agent, inv, 0)?;
+            if !Rc::ptr_eq(&src, &doc) {
+                // A node of another document is adopted only by the
+                // insertion itself: what throws before must not move it.
+                let surround = inv.op == Op::Range_surroundContents;
+                foreign_range_insert(agent, &doc, id, &src, node, surround)?;
+                return Ok(IdlValue::Undefined);
+            }
             let r = if inv.op == Op::Range_insertNode {
-                doc.borrow_mut().range_insert_node(id, n)
+                doc.borrow_mut().range_insert_node(id, node)
             } else {
-                doc.borrow_mut().range_surround_contents(id, n)
+                doc.borrow_mut().range_surround_contents(id, node)
             };
             ok(agent, r)?;
             IdlValue::Undefined

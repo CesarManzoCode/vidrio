@@ -607,6 +607,51 @@ impl Document {
         Ok(fragment)
     }
 
+    /// The checks of "insert" into a range that come before any change
+    /// (steps 1 to 6 of DOM §5.5): what `node` would throw.
+    pub fn range_insert_check(&self, id: RangeId, node: NodeId) -> Result<(), DomException> {
+        let r = self.range(id);
+        let sn = r.start.node;
+        let bad_start = matches!(
+            self.data(sn),
+            NodeData::ProcessingInstruction { .. } | NodeData::Comment(_)
+        ) || (self.is_text_node(sn) && self.parent(sn).is_none())
+            || sn == node;
+        if bad_start {
+            return Err(DomException::HierarchyRequestError);
+        }
+        let reference = if self.is_text_node(sn) {
+            Some(sn)
+        } else {
+            self.child_at(sn, r.start.offset)
+        };
+        let parent = match reference {
+            None => sn,
+            Some(rn) => self.parent(rn).ok_or(DomException::HierarchyRequestError)?,
+        };
+        self.ensure_pre_insert_validity(node, parent, reference)
+    }
+
+    /// The first check of `surroundContents`: a partially contained node
+    /// that is not a `Text` node.
+    pub fn range_surround_check(&self, id: RangeId) -> Result<(), DomException> {
+        let r = self.range(id);
+        let mut start_chain = vec![r.start.node];
+        start_chain.extend(self.ancestors(r.start.node));
+        let mut end_chain = vec![r.end.node];
+        end_chain.extend(self.ancestors(r.end.node));
+        let partially = start_chain
+            .iter()
+            .filter(|n| !end_chain.contains(n))
+            .chain(end_chain.iter().filter(|n| !start_chain.contains(n)));
+        for &n in partially {
+            if !self.is_text_node(n) {
+                return Err(DomException::InvalidStateError);
+            }
+        }
+        Ok(())
+    }
+
     /// `insertNode(node)` ("insert" into a range).
     pub fn range_insert_node(&mut self, id: RangeId, node: NodeId) -> Result<(), DomException> {
         let r = self.range(id);
@@ -660,20 +705,7 @@ impl Document {
         id: RangeId,
         new_parent: NodeId,
     ) -> Result<(), DomException> {
-        let r = self.range(id);
-        let mut start_chain = vec![r.start.node];
-        start_chain.extend(self.ancestors(r.start.node));
-        let mut end_chain = vec![r.end.node];
-        end_chain.extend(self.ancestors(r.end.node));
-        let partially = start_chain
-            .iter()
-            .filter(|n| !end_chain.contains(n))
-            .chain(end_chain.iter().filter(|n| !start_chain.contains(n)));
-        for &n in partially {
-            if !self.is_text_node(n) {
-                return Err(DomException::InvalidStateError);
-            }
-        }
+        self.range_surround_check(id)?;
         if matches!(
             self.data(new_parent),
             NodeData::Document | NodeData::DocumentType(_) | NodeData::DocumentFragment { .. }
