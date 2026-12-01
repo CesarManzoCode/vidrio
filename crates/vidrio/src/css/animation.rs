@@ -296,6 +296,29 @@ fn absolute(c: &Color, current: Absolute) -> Option<Absolute> {
     }
 }
 
+/// A computed length-percentage as (pixels, percentage, has a
+/// percentage): a length, a percentage, or a calc() sum of one of each.
+fn length_percentage(v: &Value) -> Option<(f64, f64, bool)> {
+    use super::values::calc::Node;
+    let leaf = |n: &Node| match n {
+        Node::Dimension(x, u) if u == "px" => Some((*x, 0.0, false)),
+        Node::Percentage(p) => Some((0.0, *p, true)),
+        _ => None,
+    };
+    match v {
+        Value::Dimension(x, u) if u == "px" => Some((*x, 0.0, false)),
+        Value::Percentage(p) => Some((0.0, *p, true)),
+        Value::Math(m) => match &m.root {
+            Node::Sum(terms) => terms.iter().try_fold((0.0, 0.0, false), |acc, n| {
+                let (x, p, h) = leaf(n)?;
+                Some((acc.0 + x, acc.1 + p, acc.2 || h))
+            }),
+            n => leaf(n),
+        },
+        _ => None,
+    }
+}
+
 /// Interpolates one component; `None` if the pair is discrete.
 fn interpolate_value(a: &Value, b: &Value, t: f64, current: Absolute) -> Option<Value> {
     if a == b {
@@ -320,17 +343,14 @@ fn interpolate_value(a: &Value, b: &Value, t: f64, current: Absolute) -> Option<
         }
         // Flexible lengths only interpolate with each other.
         (Value::Dimension(_, u), _) | (_, Value::Dimension(_, u)) if u == "fr" => return None,
-        // A length and a percentage: a percentage with a length term that
-        // is left out when it is 0.
-        (Value::Dimension(x, u), Value::Percentage(y))
-        | (Value::Percentage(y), Value::Dimension(x, u))
-            if u == "px" =>
+        // A length and a percentage (or a sum of both): a percentage with
+        // a length term that is left out when it is 0.
+        _ if length_percentage(a)
+            .zip(length_percentage(b))
+            .is_some_and(|(x, y)| x.2 || y.2) =>
         {
-            let (px, pct) = if matches!(a, Value::Dimension(..)) {
-                (lerp(*x, 0.0, t), lerp(0.0, *y, t))
-            } else {
-                (lerp(0.0, *x, t), lerp(*y, 0.0, t))
-            };
+            let ((ax, ap, _), (bx, bp, _)) = length_percentage(a).zip(length_percentage(b))?;
+            let (px, pct) = (lerp(ax, bx, t), lerp(ap, bp, t));
             if px == 0.0 {
                 Value::Percentage(pct)
             } else {
@@ -423,6 +443,13 @@ fn interpolate_tracks(a: &[Value], b: &[Value], t: f64, current: Absolute) -> Op
     for ((xn, x), (yn, y)) in ta.into_iter().zip(tb) {
         out.extend(names(xn, yn));
         out.push(match (x, y) {
+            (Value::Function(f, _), y) | (y, Value::Function(f, _))
+                if f == "repeat" && !matches!(y, Value::Function(g, _) if g == "repeat") =>
+            {
+                // A repetition against a single track: the lists differ
+                // in structure, so the pair is discrete.
+                return None;
+            }
             (Value::Function(f, xs), Value::Function(g, ys)) if f == "repeat" && g == "repeat" => {
                 // Different counts, and automatic repetitions, are discrete.
                 if xs.first() != ys.first() || matches!(xs.first(), Some(Value::Keyword(_))) {
@@ -782,6 +809,63 @@ fn numeric_like(v: &Value) -> bool {
     )
 }
 
+/// The sum of two track lists (css-grid-2 §7.2.5): track by track, a
+/// track that does not add keeps the keyframe's, `repeat()`s with the
+/// same count add their tracks, and the line names are the keyframe's;
+/// `None` if the lists have different numbers of tracks.
+fn add_tracks(u: &[Value], v: &[Value]) -> Option<Vec<Value>> {
+    let tracks = |x: &[Value]| -> Vec<Value> {
+        x.iter()
+            .filter(|t| !matches!(t, Value::Block(_)))
+            .cloned()
+            .collect()
+    };
+    let ut = tracks(u);
+    if ut.len() != tracks(v).len() {
+        return None;
+    }
+    let mut ut = ut.into_iter();
+    let mut out = Vec::with_capacity(v.len());
+    for t in v {
+        if matches!(t, Value::Block(_)) {
+            out.push(t.clone());
+            continue;
+        }
+        let a = ut.next()?;
+        out.push(match (&a, t) {
+            (Value::Function(f, xs), Value::Function(g, ys)) if f == "repeat" && g == "repeat" => {
+                let split = |z: &[Value]| {
+                    let i = z.iter().position(|c| *c == Value::Comma)?;
+                    Some((z[..i].to_vec(), z[i + 1..].to_vec()))
+                };
+                let ((xc, xt), (yc, yt)) = (split(xs)?, split(ys)?);
+                if xc != yc {
+                    return None;
+                }
+                let mut args = yc;
+                args.push(Value::Comma);
+                args.extend(add_tracks(&xt, &yt)?);
+                Value::Function(g.clone(), args)
+            }
+            (Value::Function(f, _), _) | (_, Value::Function(f, _)) if f == "repeat" => {
+                return None;
+            }
+            // So does each part of a `minmax()`.
+            (Value::Function(f, xs), Value::Function(g, ys)) if f == g && xs.len() == ys.len() => {
+                Value::Function(
+                    g.clone(),
+                    xs.iter()
+                        .zip(ys)
+                        .map(|(x, y)| add_value(x, y).unwrap_or_else(|| y.clone()))
+                        .collect(),
+                )
+            }
+            _ => add_value(&a, t).unwrap_or_else(|| t.clone()),
+        });
+    }
+    Some(out)
+}
+
 /// A keyframe value composited onto the underlying value with `add` or
 /// (if `accumulate`) `accumulate` (web-animations-1 §5.4.4); `None` if
 /// the pair does not add, which replaces.
@@ -809,6 +893,8 @@ fn compose(
                     out
                 }
             }
+        } else if name.starts_with("grid-template-") {
+            add_tracks(u, v)?
         } else {
             let (u, v) = if is_sides(name) {
                 (four_sides(u), four_sides(v))
@@ -1483,6 +1569,31 @@ mod tests {
         assert_eq!(
             r,
             "rgb(77, 50, 0)|rgb(255, 228, 179)|cubic-bezier(0, 0.2333333333333333, 1, 0.2333333333333333)"
+        );
+    }
+
+    #[test]
+    fn track_lists_add_track_by_track() {
+        let r = run("var s = document.createElement('style'); \
+             s.textContent = '@keyframes g { from { grid-template-rows: 1fr [a b] minmax(10px, 2fr) } \
+             to { grid-template-rows: 3fr [c] minmax(30px, auto) } } \
+             @keyframes p { from { grid-template-rows: 100px 100px } to { grid-template-rows: 200px 20% } }'; \
+             document.head.append(s); \
+             function el(u, a, d) { var e = document.createElement('div'); document.body.append(e); \
+               e.style.gridTemplateRows = u; \
+               e.style.animation = a + ' 100s linear ' + d; e.style.animationComposition = 'add'; return e; } \
+             var a = el('1fr 1fr', 'g', '-25s'), b = el('50px 10%', 'p', '-100s'); \
+             b.style.animationFillMode = 'forwards'; \
+             var c = document.createElement('div'); document.body.append(c); \
+             c.style.gridTemplateRows = '10px repeat(auto-fill, minmax(25px, 1fr)) 10px'; \
+             getComputedStyle(c).gridTemplateRows; \
+             c.style.transition = 'grid-template-rows 100s linear -30s allow-discrete'; \
+             c.style.gridTemplateRows = '20px 20px repeat(auto-fill, minmax(30px, 1fr))'; \
+             [getComputedStyle(a).gridTemplateRows, getComputedStyle(b).gridTemplateRows, \
+              getComputedStyle(c).gridTemplateRows].join('|')");
+        assert_eq!(
+            r,
+            "2.5fr [a b] minmax(15px, 2fr)|250px 30%|10px repeat(auto-fill, minmax(25px, 1fr)) 10px"
         );
     }
 
