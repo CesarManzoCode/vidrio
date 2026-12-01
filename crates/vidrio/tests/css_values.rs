@@ -185,8 +185,13 @@ fn progress_is_a_clamped_ratio() {
         "opacity: calc(0.5); width: calc(150px); flex-grow: calc(-infinity); \
          order: progress(10em, 0px, 10em); transform: scale(progress(no-clamp 10em, 0px, 10rem));"
     );
-    let b = DeclarationBlock::parse("opacity: progress(1px, 0, 1)");
-    assert_eq!(b.serialize(), "", "the arguments have one type");
+    for bad in [
+        "progress(1px, 0, 1)",
+        "progress(10px * 10px, 10px * 10px, 10px * 10px)",
+    ] {
+        let b = DeclarationBlock::parse(&format!("opacity: {bad}"));
+        assert_eq!(b.serialize(), "", "{bad}: the arguments have one base type");
+    }
 }
 
 // ----- colors ----------------------------------------------------------------------------

@@ -451,6 +451,10 @@ pub fn type_of(n: &Node, percent: PercentAs) -> Option<Type> {
                         .all(|a| type_of(a, p) == Some(first))
                         .then_some(first)
                 })
+                // Of a single base type: `10px * 10px` is not one.
+                .filter(|t| {
+                    t.exp.iter().all(|e| (0..=1).contains(e)) && t.exp.iter().sum::<i8>() <= 1
+                })
                 .map(|_| Type::NUMBER),
             Func::Sin | Func::Cos | Func::Tan => {
                 let t = type_of(args.first()?, percent)?;
