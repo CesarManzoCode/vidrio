@@ -643,6 +643,28 @@ pub fn create_json_module(
     let value = crate::json::parse_json(agent, &units);
     agent.pop_context();
     let value = value?;
+    Ok(default_export_module(agent, realm, value, host_defined))
+}
+
+/// A text module (the import text proposal, `type: "text"`): a synthetic
+/// module whose `default` export is `source` as a string.
+pub fn create_text_module(
+    agent: &mut Agent,
+    realm: Realm,
+    source: &str,
+    host_defined: Option<Rc<str>>,
+) -> Object {
+    let value = Value::String(agent.heap.alloc_str(source));
+    default_export_module(agent, realm, value, host_defined)
+}
+
+/// A synthetic module whose only export, `default`, is `value`.
+fn default_export_module(
+    agent: &mut Agent,
+    realm: Realm,
+    value: Value,
+    host_defined: Option<Rc<str>>,
+) -> Object {
     let default = agent.heap.intern_str("default");
     let layout = Rc::new(ScopeNames {
         names: vec![default],
@@ -653,7 +675,7 @@ pub fn create_json_module(
     let mut data = EnvData::for_scope(Some(outer), layout);
     data.slots[0] = Some(value);
     let env = agent.heap.alloc_env_data(data);
-    Ok(alloc_record(
+    alloc_record(
         agent,
         ModuleRecord {
             realm,
@@ -666,7 +688,7 @@ pub fn create_json_module(
             eval_error: None,
             top_level_capability: None,
         },
-    ))
+    )
 }
 
 // ----- loading -----

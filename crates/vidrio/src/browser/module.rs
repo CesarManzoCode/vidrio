@@ -419,7 +419,14 @@ fn fetch_single(
                     .unwrap_or_default();
                 let source = crate::encoding::utf8_decode(&r.body);
                 let host_defined: Option<Rc<str>> = Some(Rc::from(r.url.href().as_str()));
-                if module_type == "json" {
+                if module_type == "text" {
+                    Ok(Some(vjs::module::create_text_module(
+                        agent,
+                        realm,
+                        &source,
+                        host_defined,
+                    )))
+                } else if module_type == "json" {
                     if crate::mime::MimeType::parse(&essence).is_some_and(|m| m.is_json()) {
                         match vjs::module::create_json_module(agent, realm, &source, host_defined) {
                             Ok(m) => Ok(Some(m)),
@@ -492,7 +499,7 @@ impl ModuleHost for HtmlModuleHost {
             }
         };
         let module_type = request.module_type().unwrap_or("javascript").to_string();
-        if module_type != "javascript" && module_type != "json" {
+        if !matches!(module_type.as_str(), "javascript" | "json" | "text") {
             fail(agent, &format!("unsupported module type \"{module_type}\""));
             return;
         }

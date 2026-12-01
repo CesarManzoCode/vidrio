@@ -501,3 +501,24 @@ document.querySelector('a').click();
         "submit,reset,input:true,change,canceled:true,toggle:true,hash:#x,hash:|1|"
     );
 }
+
+#[test]
+fn text_modules_import_any_type() {
+    let origin = serve(vec![
+        route("/m.html", "text/html; charset=utf-8", "<p>m"),
+        route("/f.txt", "image/svg+json", "plain text"),
+    ]);
+    let mut b = browser();
+    let id = b.open(&format!("{origin}/m.html")).expect("open");
+    assert!(wait_for(
+        &mut b,
+        id,
+        "location.pathname === '/m.html' && document.readyState === 'complete'"
+    ));
+    b.evaluate_to_string(
+        id,
+        "var got = ''; import('/f.txt', { with: { type: 'text' } }).then(m => { got = typeof m.default + ':' + m.default; }, e => { got = 'error:' + e; });",
+    );
+    assert!(wait_for(&mut b, id, "got !== ''"));
+    assert_eq!(b.evaluate_to_string(id, "got"), "string:plain text");
+}
