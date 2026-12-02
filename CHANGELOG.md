@@ -2,7 +2,7 @@
 
 Cambios y decisiones de vidrio por versión, en términos del producto.
 
-## [0.1.0] — 2026-11-29
+## [0.1.0] — 2026-12-02
 
 Primera versión de vidrio: un motor de navegador completo, escrito desde cero, para Arch Linux x86_64 con X11. Solo depende del kernel, glibc, libxcb y libxcb-shm.
 
@@ -10,26 +10,47 @@ Primera versión de vidrio: un motor de navegador completo, escrito desde cero, 
 
 - **Navegador `vidrio`:** `vidrio URL` abre una ventana X11 de 800×600 y pinta la página; responde a clics, teclado, rueda y cambios de tamaño. Con `--headless` no abre ventana, y con `--webdriver=PUERTO` expone un servidor WebDriver con el que corre el arnés oficial de web-platform-tests.
 - **Red:** carga `http:`, `https:`, `file:`, `data:` y `blob:` con HTTP/1.1, TLS 1.3, validación X.509, gzip, deflate y Brotli propios; `fetch`, `XMLHttpRequest` y cookies.
-- **Documento:** decodifica las codificaciones de WHATWG Encoding, analiza URL con IDNA, construye el DOM con el parser HTML del estándar, serializa fragmentos y corre el bucle de eventos de HTML con scripts clásicos y módulos, temporizadores, microtareas, `postMessage`, historial e iframes.
-- **CSS:** sintaxis, valores y unidades, propiedades personalizadas, selectores, cascada con capas y ámbitos, CSSOM y CSSOM View, y fuentes web (TrueType, CFF, WOFF y WOFF2) con la API CSS Font Loading.
+- **Documento:** decodifica las codificaciones de WHATWG Encoding, analiza URL con IDNA, construye el DOM con el parser HTML del estándar, serializa fragmentos y corre el bucle de eventos de HTML con scripts clásicos y módulos, temporizadores, microtareas, `postMessage`, historial, iframes y workers dedicados y compartidos.
+- **CSS:** sintaxis, valores y unidades, propiedades personalizadas, selectores, cascada con capas y ámbitos, CSSOM y CSSOM View, fuentes web (TrueType, CFF, WOFF y WOFF2) con la API CSS Font Loading, y animaciones y transiciones CSS.
 - **Layout y pintado:** bloque e inline con flotantes, posicionado, flex, grid con subgrid y tablas; texto con shaping, kerning, cortes de línea y bidi; fondos, bordes, sombras, imágenes PNG, GIF y JPEG, rasterizado propio con antialiasing y capturas PNG.
 - **Motor JavaScript `vjs`:** parser con errores tempranos, compilador a bytecode, intérprete, recolector mark-sweep compartido con el DOM, módulos, llamadas de cola en funciones estrictas, RegExp propio y los built-ins de ECMAScript, incluido Temporal con las zonas horarias de la PC. El shell `vjs` ejecuta scripts y módulos e instala `$262` para test262.
 
 ### Medido
 
-En esta PC, con web-platform-tests `77787fe5fe23`, test262 `9ae074624e2d`, Firefox 159.0.1, Chromium 156.0.8078.79, Servo 0.8.0 y Boa 0.22.0 (`bench/results/ratio.json`; binarios de K4 para vidrio y de K3 para `vjs`):
+En esta PC, con web-platform-tests `77787fe5fe23`, test262 `9ae074624e2d`, Firefox 159.0.1, Chromium 156.0.8078.79, Servo 0.8.0 y Boa 0.22.0 (`bench/results/ratio.json`; binarios de K5 para vidrio y `vjs`):
 
-- **test262:** `vjs` pasa 91 956 de 92 012 escenarios (`P` = 0.9994), por encima de Boa (`P_boa` = 0.9846).
-- **web-platform-tests:** `R(total)` = 0.9410 contra Firefox y 0.9329 contra Chromium en los 26 directorios del alcance, por debajo del piso `R_servo(total)` = 0.9869. Ningún directorio queda en cero; el `R(D)` más bajo es 0.2241, en `css/css-flexbox`.
+- **test262:** `vjs` pasa 91 984 de 92 012 escenarios (`P` = 0.9997), por encima de Boa (`P_boa` = 0.9846).
+- **web-platform-tests:** `R(total)` = 0.9883 contra Firefox y 0.9798 contra Chromium en los 26 directorios del alcance, por encima del piso `R_servo(total)` = 0.9869. Ningún directorio queda en cero; el `R(D)` más bajo es 0.6778, en `css/cssom-view`.
 
-### Corregido en K5
+## Historia de 0.1.0 por fase
+
+### K5 — Conformidad y pisos de éxito
+
+#### Añadido
+
+- **Workers:** `Worker` y `SharedWorker` con scripts clásicos, `importScripts`, `self`, `location`, `navigator`, `postMessage`, `close` y `terminate`, sobre el mismo agente y bucle de eventos que la ventana.
+- **Animaciones y transiciones CSS:** `@keyframes`, `animation-*` con `animation-composition` y `transition-*`, con interpolación de los valores computados.
+- **CSS:** `progress()` y `clamp()` con lados `none` entre las funciones matemáticas, argumentos de las funciones de transformación y `transform` resuelto como `matrix()` o `matrix3d()`, las abreviadas `font`, `font-variant`, `font-synthesis`, `white-space`, `text-wrap`, `grid` y `grid-template` expandidas en sus longhands, los alias `-webkit-` de flexbox, `color-mix()` con varios colores, `alpha()`, y las reglas `@font-feature-values` en CSSOM.
+- **DOM y HTML:** propiedades con nombre de `Window`, `title`, `lang`, `accessKey` y `dir` de `HTMLElement`, `HTMLTemplateElement.content`, `click()` con comportamientos de activación, `MouseEvent` y `WheelEvent`, los setters de `innerText` y `outerText`, `load` y `error` en `img` con `complete` y tamaños naturales, `width` y `height` de `canvas`, `SVGElement` y la importación de módulos de texto.
+
+#### Medido
+
+- **web-platform-tests en los 26 directorios del alcance:** `R(total)` contra Firefox = 0.9883 (1 321 759 de 1 337 421 unidades) y contra Chromium = 0.9798. El piso `R(total) ≥ R_servo(total)` (0.9869; Servo suma 1 319 965 unidades) se cumple.
+- **Directorios:** ninguno queda en cero. `R(D)` contra Firefox va de 0.6778 en `css/cssom-view` a 1.0597 en `html/syntax/serializing-html-fragments`; en K4 el más bajo era 0.2241, en `css/css-flexbox`, que ahora está en 0.6968.
+- **test262:** `vjs` pasa 91 984 de 92 012 escenarios (`P` = 0.9997; 91 956 en K4), y ningún escenario que pasaba deja de pasar.
+- **Estabilidad:** dos corridas de `dom` con el mismo binario solo difieren en las pruebas de `bench/flaky.json` (3, con un tope de 4.275).
+- **Memoria:** cada corrida de vidrio quedó bajo el límite de 10 GiB; el pico más alto fue 9 503 895 552 B, en `encoding`.
+- **Sin red externa:** la corrida completa de los 26 directorios terminó dentro del aislamiento de red.
+
+#### Corregido
 
 - **vjs:** `Temporal.PlainYearMonth.prototype.add` y `subtract` parten del primer día del mes y rechazan con `RangeError` las semanas, los días y las unidades de tiempo; el texto de `eval` conserva los sustitutos UTF-16 sueltos en cadenas, plantillas y expresiones regulares.
 - **Bidi:** los bordes de una caja inline ya no parten los tramos de nivel más alto al reordenar: en un párrafo de derecha a izquierda, un texto de izquierda a derecha con una caja inline dentro conserva su orden lógico.
 - **XHTML:** los `script` de un documento XML corren en orden de árbol y un script externo bloquea a los siguientes, como en el parser; antes los scripts en línea corrían antes que `testharness.js` y las pruebas `.xhtml`, `.xht` y `.svg` terminaban en `TIMEOUT`.
 - **Selection API:** `getSelection()` de `Window` y `Document` y la interfaz `Selection`, con un solo rango vivo que siguen las mutaciones del documento.
-
-## Historia de 0.1.0 por fase
+- **Layout:** márgenes del `body`, bordes colapsados de tablas, tablas inline anónimas, `min-size: auto` y porcentajes relativos en flex, filas en porcentaje contra la altura intrínseca del grid, el área de grid de los descendientes absolutos de un ítem, `stretch` en tamaños mínimos y máximos, `aspect-ratio` declarado según `box-sizing`, cajas reemplazadas con límites por contenido, bloques dentro de una inline con posición relativa, y los bordes de una inline partida por un bloque.
+- **Estilo y unidades:** las unidades de viewport usan el viewport del propio documento; `ch` y `ex` se miden en la primera fuente disponible, incluidas las fuentes web; el orden de las caras oblicuas sigue el emparejamiento revisado; `line-break: loose`.
+- **Documento:** un script en línea del parser espera a las hojas de estilo que bloquean scripts; los rangos vivos pasan a otro documento al cambiar sus límites; un documento termina de cargar si se quitan sus iframes en carga; el parser XML define las entidades HTML de los doctypes XHTML; el clonado estructurado copia `cause` de los errores, `Blob`, `File` y buffers redimensionables.
 
 ### K4 — CSS, layout, texto, pintado y ventana
 
