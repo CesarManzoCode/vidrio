@@ -9,6 +9,17 @@ Su calidad se mide solo con suites oficiales, en la misma PC, contra navegadores
 
 El contrato técnico está en [`vault/CONTRACT.md`](vault/CONTRACT.md) y las fuentes con sus revisiones fijadas en [`vault/RESEARCH.md`](vault/RESEARCH.md). Lo que el proyecto no demuestra está en [`LIMITATIONS.md`](LIMITATIONS.md).
 
+<table>
+  <tr>
+    <td width="42%"><img src=".github/media/vidrio-python.webp" alt="python.org renderizado por vidrio 0.1.0 con su propio TLS 1.3 en una ventana de 800×600, con el aviso rojo del propio sitio de que sus scripts interactivos no corrieron en vidrio." width="100%"></td>
+    <td width="58%"><img src=".github/media/vidrio-wpt.webp" alt="web-platform-tests, R(D) contra Firefox por directorio: el cociente de vidrio junto al de Servo en los 26 directorios." width="100%"></td>
+  </tr>
+  <tr>
+    <td><sub>python.org, renderizado por vidrio 0.1.0 con su propio TLS 1.3, 2026-12-03. El aviso rojo es el respaldo del propio sitio: sus scripts no corrieron en vidrio. Una captura, no una medición.</sub></td>
+    <td><sub>R(D) por directorio contra Firefox, vidrio y Servo, dibujado con <code>bench/results/ratio.json</code>. Imagen del <a href="https://cesarmanzo-portafolio.vercel.app/projects/vidrio">portafolio</a>.</sub></td>
+  </tr>
+</table>
+
 ## Estado
 
 | Fase | Contenido | Estado |
